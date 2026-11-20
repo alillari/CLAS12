@@ -58,7 +58,7 @@ def representation_input(points, batch, params):
     if points.ndim != 3 or points.size(-1) != 3:
         raise ValueError("clas12_pos_plus_aux_v1 expects normalized center points with three columns (B, N, 3)")
     if not isinstance(batch, Mapping) or "geometry_context" not in batch:
-        raise KeyError("clas12_pos_plus_aux_v1 requires geometry_context from HDF5 or v7 sidecars")
+        raise KeyError("clas12_pos_plus_aux_v1 requires geometry_context from HDF5")
     geometry = batch["geometry_context"]
     if geometry.ndim != 3 or geometry.shape[:2] != points.shape[:2] or geometry.size(-1) != 11:
         raise ValueError("geometry_context must be row-aligned (B, N, 11) with serialized points; "

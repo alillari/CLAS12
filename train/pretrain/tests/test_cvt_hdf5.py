@@ -98,6 +98,18 @@ class HDF5PretrainingTest(unittest.TestCase):
             for a, b in zip(results[0], results[1]):
                 torch.testing.assert_close(a[results[0][1].argsort()], b[results[1][1].argsort()], rtol=0, atol=0)
 
+    def test_retired_mmap_paths_and_mmap_auxiliary_features_fail_before_reading(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "mmap_canonical_loose_truthseg_event_v7_01"
+            alias = Path(tmp) / "dataset_alias"
+            alias.symlink_to(root, target_is_directory=True)
+            for reader in ("ragged_mmap", "ragged_npy"):
+                for path in (root, alias):
+                    with self.subTest(reader=reader, path=path), self.assertRaisesRegex(ValueError, r"v7\.01"):
+                        TPCBatchDataset(path, reader_type=reader)
+            with self.assertRaisesRegex(ValueError, "Auxiliary cluster geometry requires"):
+                TPCBatchDataset(Path(tmp) / "v6_02", use_aux_features=True)
+
     def test_legacy_readers_keep_their_splits_and_cap(self):
         with tempfile.TemporaryDirectory() as tmp:
             for reader_type in ("ragged_mmap", "ragged_npy"):
@@ -234,24 +246,21 @@ class HDF5PretrainingTest(unittest.TestCase):
                 "features": [r[paths[0]] for r in rows],
                 "seg_target": [r[paths[1]].astype(np.int64) for r in rows],
                 "reg_target": [np.full((len(r[paths[0]]), 3), np.nan, dtype=np.float32) for r in rows],
-                "cluster_geometry_context_target": [
-                    np.column_stack([r[p] for p in paths[2:]]) for r in rows
-                ],
             }.items():
                 RaggedMmap.from_lists(root / (key + "_pretrain"), values)
 
+            legacy = TPCBatchDataset(root, num_pred_points=1)
+            self.assertEqual(len(legacy), 0)  # Historical 50-cluster ceiling.
+            legacy.filter_data(1, np.inf)  # Compare the same events in the legacy transforms.
+            reference = MyCollator()([legacy[i] for i in range(len(rows))])
             for extra in (None, "length", "pitch", "both"):
-                opts = dict(use_aux_features=extra is not None, aux_extra_feature=extra or "length")
-                legacy = TPCBatchDataset(root, num_pred_points=1, **opts)
-                self.assertEqual(len(legacy), 0)  # Historical 50-cluster ceiling.
-                legacy.filter_data(1, np.inf)  # Compare the same events in the legacy transforms.
-                reference = MyCollator()([legacy[i] for i in range(len(rows))])
                 p = loaders_params(root, workers=2)
                 p.use_aux_features = extra is not None
                 p.aux_extra_feature = extra or "length"
                 train, _, valid, _ = get_data_loader(p, distributed=False)
                 batch = MyCollator()([train.dataset[i] for i in range(3)] + [valid.dataset[0]])
-                for actual, expected in zip(batch, reference):
+                torch.testing.assert_close(batch[0][..., :3], reference[0], atol=0, rtol=0)
+                for actual, expected in zip(batch[1:], reference[1:]):
                     torch.testing.assert_close(actual, expected, atol=0, rtol=0)
                 x, _, target = next(iter(train))
                 model = TransformerGPT(

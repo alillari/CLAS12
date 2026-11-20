@@ -94,13 +94,23 @@ class DownstreamHDF5Test(unittest.TestCase):
             self.assertEqual(batch["source_id"].tolist(), [17])
             self.assertEqual(batch["original_ordinal"].tolist(), [0])
 
-    def test_same_tensor_contract_as_legacy_including_geometry(self):
+    def test_retired_mmap_paths_and_mmap_auxiliary_features_fail_before_reading(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "mmap_canonical_loose_truthseg_event_v7_01_complete_20260930"
+            for cls in (TPCBatchDataset, EventSegmentTPCBatchDataset):
+                with self.subTest(dataset=cls.__name__), self.assertRaisesRegex(ValueError, r"v7\.01"):
+                    cls(root)
+            with self.assertRaisesRegex(ValueError, "Auxiliary cluster geometry requires"):
+                TPCBatchDataset(Path(tmp) / "v6_02", input_representation="clas12_pos_plus_aux_v1")
+
+    def test_same_center_tensor_contract_as_legacy(self):
         source = CVTDownstreamSource(self.root, "train")
         with tempfile.TemporaryDirectory() as tmp:
             for stem in source.fields:
-                RaggedMmap.from_lists(Path(tmp) / f"{stem}_train", [source.point_field(0, stem)])
+                if stem not in {"cluster_token_context_target", "cluster_geometry_context_target"}:
+                    RaggedMmap.from_lists(Path(tmp) / f"{stem}_train", [source.point_field(0, stem)])
             options = dict(split="train", normalize=False, voxelize=False, return_dict=True,
-                           return_coatjava_seg_pred=True, input_representation="clas12_pos_plus_aux_v1",
+                           return_coatjava_seg_pred=True,
                            compute_neighbors=False)
             legacy = TPCBatchDataset(tmp, **options)[0]
             hdf5 = TPCBatchDataset(self.root, reader_type="hdf5", **options)[0]

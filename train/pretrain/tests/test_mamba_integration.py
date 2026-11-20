@@ -125,26 +125,22 @@ class PretrainingIntegrationTest(unittest.TestCase):
             self.assertTrue(Path(trainer.checkpoint_path).is_file())
 
     def test_current_recipe_defaults_keep_mamba1_weights_and_shapes(self):
-        for file, key in (("mamba_v602_sweep.yaml", "scale_w64_d12_v602"),
-                          ("mamba_v701_aux_sweep.yaml", "scale_w64_d12_v701aux"),
-                          ("mamba_v701_pitch_sweep.yaml", "scale_w64_d12_v701pitch")):
-            with self.subTest(recipe=key):
-                config = yaml.safe_load((ROOT / "scripts/configs" / file).read_text())[key]
-                config["num_layers_backbone"] = 1
-                torch.manual_seed(81)
-                old = Mamba1GPT(embed_dim=config["embed_dim"], num_layers=1,
-                                d_state=config["d_state"], klen=config["klen"],
-                                dropout=config["dropout"], embed_method=config["embed_method"],
-                                pe_method=config["pe_method"])
-                torch.manual_seed(81)
-                new = build_backbone(config, default="mamba1")
-                self.assertEqual(old.state_dict().keys(), new.state_dict().keys())
-                for name, value in old.state_dict().items():
-                    torch.testing.assert_close(new.state_dict()[name], value, rtol=0, atol=0)
-                self.assertEqual(new.backbone_version, "mamba1")
-                width = 3 if config["embed_method"] == "pos_only" else 7
-                embedding, _ = new.embedder(torch.rand(2, 5, width))
-                self.assertEqual(embedding.shape, (2, 5, 64))
+        path = ROOT / "scripts/configs/mamba_v602_sweep.yaml"
+        config = yaml.safe_load(path.read_text())["scale_w64_d12_v602"]
+        config["num_layers_backbone"] = 1
+        torch.manual_seed(81)
+        old = Mamba1GPT(embed_dim=config["embed_dim"], num_layers=1,
+                        d_state=config["d_state"], klen=config["klen"],
+                        dropout=config["dropout"], embed_method=config["embed_method"],
+                        pe_method=config["pe_method"])
+        torch.manual_seed(81)
+        new = build_backbone(config, default="mamba1")
+        self.assertEqual(old.state_dict().keys(), new.state_dict().keys())
+        for name, value in old.state_dict().items():
+            torch.testing.assert_close(new.state_dict()[name], value, rtol=0, atol=0)
+        self.assertEqual(new.backbone_version, "mamba1")
+        embedding, _ = new.embedder(torch.rand(2, 5, 3))
+        self.assertEqual(embedding.shape, (2, 5, 64))
 
     def test_mup_training_validation_limit_and_named_resume(self):
         with tempfile.TemporaryDirectory() as directory:

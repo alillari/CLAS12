@@ -11,8 +11,6 @@ serialization, target, batch and width choices in detail.
 | --- | --- | --- |
 | [Chinchilla sweep](../../scripts/configs/mamba_chinchilla_sweep.yaml) | `scale_w512_d12_chinchilla` | Center coordinates; six widths with width-dependent 100k–1.6M update budgets. Width 512 uses 200k. Portable environment paths. |
 | [v6 center sweep](../../scripts/configs/mamba_v602_sweep.yaml) | `scale_w64_d12_v602` | Centers; all six widths use 100k updates. Edit machine-specific paths in a copy. |
-| [v7 length sweep](../../scripts/configs/mamba_v701_aux_sweep.yaml) | `scale_w64_d12_v701aux` | Centers + local strip direction + length; edit paths in a copy. |
-| [v7 pitch sweep](../../scripts/configs/mamba_v701_pitch_sweep.yaml) | `scale_w64_d12_v701pitch` | Centers + local strip direction + pitch; edit paths in a copy. |
 | [Transformer](../../scripts/configs/transformer_pretrain.yaml) | See [Transformer support](../TRANSFORMER_SUPPORT.md) | Causal attention with independently selected NoPE/RoPE settings. |
 
 The Mamba sweep profiles use depth 12, `d_state: 16`, convolution 4, expand 2
@@ -46,10 +44,9 @@ changes token order in existing recipes that omit this setting.
 
 Their required split trees are `features_{pretrain,test}` and `seg_target_{pretrain,test}`. The trainer uses the `test` trees for
 validation, so reserve separate source events for final downstream evaluation.
-`reader_type: ragged_mmap` selects RaggedMmap input; `ragged_npy` is the legacy
-values/offsets reader. Geometry recipes additionally need aligned
-`cluster_geometry_context_target_{pretrain,test}` with the selected four
-auxiliary features.
+Use v6.02 with `reader_type: ragged_mmap` for new mmap runs. The named v7.01
+mmap product is retired. The legacy values/offsets reader remains available as
+`ragged_npy`. Auxiliary geometry requires HDF5.
 
 For the background-merged HDF5 skim, point `CLAS12_PRETRAIN_DATA` at the
 published directory containing `manifest.json` and run the command below with
@@ -101,7 +98,7 @@ initializes Torch's seed to 42. The documented command starts a single training 
 
 For intentional recipe changes, copy the chosen YAML to an external run/config
 directory, edit the named profile and pass that copy via `--yaml_config`.
-For the v6/v7 recipes, replace `data_root`, `stat_dir`, `checkpoint_dir` and any
+For the v6.02 recipes, replace `data_root`, `stat_dir`, `checkpoint_dir` and any
 other machine-specific paths. Preserve the chosen file with the run.
 
 ## Inspect outputs and use the backbone

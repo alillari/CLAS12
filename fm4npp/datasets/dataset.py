@@ -21,6 +21,7 @@ except Exception:
 
 from torch.utils.data import DataLoader, Dataset
 from torch.utils.data.distributed import DistributedSampler
+from .cvt_data_version import reject_retired_cvt_mmap
 from .cvt_downstream import CVTDownstreamSource, downstream_split
 from .track_eligibility import (
     EligibleTrackLabelView, EligibleNoiseLabelView, primary_track_eligibility_contract,
@@ -381,13 +382,6 @@ class TPCBatchDataset(Dataset):
             raise ValueError(f"Unsupported downstream reader_type: {reader_type}")
         if reader_type == 'hdf5' and input_layout != 'xyz':
             raise ValueError('HDF5 clusters.xyz requires input_layout=xyz (coordinates in cm)')
-        self.apply_primary_track_cut = bool(apply_primary_track_cut)
-        self.hdf5_source = (CVTDownstreamSource(data_root, split,
-            apply_primary_track_cut=self.apply_primary_track_cut) if reader_type == 'hdf5' else None)
-        self.compute_neighbors = bool(compute_neighbors or return_knn_target)
-        self.memmap_feature = self._open_field('features')
-        self.memmap_seg_target = self._open_field('seg_target')
-        self.n_feature_events = len(self.memmap_feature)
         self.input_representation = str(input_representation)
         if self.input_representation not in {
             'center_only', 'clas12_pos_plus_aux_v1'
@@ -398,6 +392,18 @@ class TPCBatchDataset(Dataset):
                 f"got {self.input_representation!r}"
             )
         self.return_geometry_context = self.input_representation == 'clas12_pos_plus_aux_v1'
+        if reader_type == 'ragged_mmap':
+            reject_retired_cvt_mmap(data_root)
+            if self.return_geometry_context:
+                raise ValueError("Auxiliary cluster geometry requires reader_type='hdf5'")
+
+        self.apply_primary_track_cut = bool(apply_primary_track_cut)
+        self.hdf5_source = (CVTDownstreamSource(data_root, split,
+            apply_primary_track_cut=self.apply_primary_track_cut) if reader_type == 'hdf5' else None)
+        self.compute_neighbors = bool(compute_neighbors or return_knn_target)
+        self.memmap_feature = self._open_field('features')
+        self.memmap_seg_target = self._open_field('seg_target')
+        self.n_feature_events = len(self.memmap_feature)
 
         # Downstream loaders often expect reg_target, but CLAS12 adapter-only may not need it.
         # Load it when present; otherwise create a zero placeholder only for return_dict/return_reg compatibility.
@@ -442,7 +448,7 @@ class TPCBatchDataset(Dataset):
             if not return_dict:
                 raise ValueError(
                     "CLAS12 geometry representations require return_dict=True "
-                    "to preserve typed sidecars"
+                    "to preserve typed HDF5 context"
                 )
             self.memmap_token_context = self._open_required_context_sidecar(
                 f'cluster_token_context_target_{split}', expected_width=5, expected_dtype=np.int64
@@ -674,7 +680,7 @@ class TPCBatchDataset(Dataset):
         return None, False
 
     def _open_required_context_sidecar(self, name, expected_width, expected_dtype):
-        """Open a typed, row-aligned v7 context sidecar without coercion."""
+        """Open typed, row-aligned HDF5 context without coercion."""
         memmap_target = self._open_field(name.removesuffix('_' + self.split))
         if len(memmap_target) != self.n_feature_events:
             raise ValueError(

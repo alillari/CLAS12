@@ -132,7 +132,7 @@ longer select machine-specific checkpoints implicitly by their config name.
 ## Auxiliary CLAS12 inputs
 
 Track finding, point classification (PID/noise), and momentum regression support
-Mike's `pos_plus_aux` backbones. Training, validation and evaluation pack the same
+`pos_plus_aux` backbones with published HDF5 inputs. Training, validation and evaluation pack the same
 serialized centers and geometry into `[eta, phi, r, s_r, s_phi, s_z, scalar]`.
 Directions use the local radial/tangential/beam frame; length is divided by 45 cm
 and pitch by 0.10 cm. Padding stays `-100` across every token column. Coordinate
@@ -156,7 +156,7 @@ config:
 
 Use `aux_extra_feature: both` with `aux_dim: 5` for an eight-column token
 containing both length and pitch. Match the checkpoint's Hilbert grid as well.
-These inputs require the published HDF5 geometry fields or aligned v7 token and
-geometry sidecars; a dataset containing only centers cannot supply them.
+These inputs require the published HDF5 geometry fields. The v7.01 mmap
+product and its auxiliary sidecars are retired.
 New finding/classification adapter checkpoints save the input contract and
 reject changes such as switching length to pitch when resuming or evaluating.

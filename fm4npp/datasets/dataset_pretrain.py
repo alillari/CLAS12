@@ -16,6 +16,7 @@ from fm4npp.hilbert import DEFAULT_HILBERT_GRID, validate_hilbert_grid, clas12_b
 
 from torch.utils.data import DataLoader, Dataset
 from torch.utils.data.distributed import DistributedSampler
+from .cvt_data_version import reject_retired_cvt_mmap
 
 torch.manual_seed(42)
 
@@ -148,6 +149,9 @@ class TPCBatchDataset(Dataset):
             readers = {'ragged_mmap': RaggedMmap, 'ragged_npy': RaggedNpyReader}
             if reader_type not in readers:
                 raise ValueError(f"Unknown pretraining reader_type {reader_type!r}")
+            reject_retired_cvt_mmap(data_root)
+            if use_aux_features:
+                raise ValueError("Auxiliary cluster geometry requires reader_type='hdf5'")
             reader_cls = readers[reader_type]
             split = split or 'pretrain'
             self.memmap_feature = reader_cls(os.path.join(data_root, f'features_{split}'))
@@ -156,8 +160,6 @@ class TPCBatchDataset(Dataset):
             # attribute for consumers of an existing regression sidecar.
             reg_path = os.path.join(data_root, f'reg_target_{split}')
             self.memmap_reg_target = reader_cls(reg_path) if os.path.isdir(reg_path) else None
-            if use_aux_features:
-                self.memmap_aux_geom = reader_cls(os.path.join(data_root, f'cluster_geometry_context_target_{split}'))
         
 
         self.reco_cols = ['x', 'y', 'z']   # CLAS12: no energy
@@ -179,16 +181,8 @@ class TPCBatchDataset(Dataset):
         self.eta_lim = {'min':-2.5, 'max':1.5}
         self.phi_lim = {'min':-torch.pi, 'max':torch.pi}
         self.r_lim = {'min': 6.0, 'max': 23.0}
-        # [NEW] physical_length_cm normalization range -- from real measured
-        # data on mmap_canonical_loose_truthseg_event_v7_01 (200-event sample):
-        # observed min=0.3908, max=44.4850, mean=35.6822 cm. Only used when
-        # use_aux_features=True. sx,sy,sz need no normalization (already
-        # unit-vector components).
+        # Preserve the auxiliary embedding's length and pitch scales in cm.
         self.length_lim = {'min': 0.0, 'max': 45.0}
-        # [NEW] pitch_cm normalization range -- from real measured data on
-        # v7_01 (500-event sample): observed min=0.0156, max=0.0860,
-        # mean=0.0325 cm, 0% zeros (confirmed populated for both BMT and
-        # BST, unlike the bank's own `e` field which is always zero for SVT).
         self.pitch_lim = {'min': 0.0, 'max': 0.10}
         # NOTE (CLAS12): E_mean/E_std deleted — no energy channel.
         # NOTE (CLAS12): orderdict / dim_sweep_order / revert_order deleted —
@@ -356,8 +350,6 @@ class TPCBatchDataset(Dataset):
         else:
             xyz = np.copy(self.memmap_feature[real_idx])
             segments = np.copy(self.memmap_seg_target[real_idx])
-            if self.use_aux_features:
-                geometry = np.copy(self.memmap_aux_geom[real_idx][:, 6:11])
         features = torch.from_numpy(xyz).unsqueeze(0)
         target = torch.from_numpy(segments).unsqueeze(0)
 

@@ -40,7 +40,6 @@ from fm4npp.models.mamba_config import (
     validate_checkpoint_architecture,
 )
 from fm4npp.models.embed import *
-from fm4npp.models.frozen_backbone import backbone_fingerprint, frozen_matmul_precision, random_backbone
 from fm4npp.models.rmsnorm import RMSNorm
 from fm4npp.models.mamba2 import Mamba2
 from fm4npp.models.longformer_gpt import LongformerGPT
@@ -58,8 +57,9 @@ from track_finding_metrics import (
     event_track_metrics,
     summarize_event_metrics,
 )
+from train.downstream.backbone_attachment import RANDOM_SOURCES, build_random_control, read_backbone_features
 from train.downstream.finding_backbone import (
-    RANDOM_SOURCES, configure_finding_checkpoint, finding_backbone_options, finding_head_state,
+    configure_finding_checkpoint, finding_head_state,
 )
 from train.downstream.track_finding_contract import decoder_settings, validate_checkpoint_forward, validate_track_finding_modes
 from train.downstream.track_finding_history import ValidationHistory
@@ -80,7 +80,7 @@ class DownstreamTrainer():
         require_single_process("Track finding")
         validate_track_finding_modes(vars(params), source="track-finding model")
         self.params = params
-        configure_finding_checkpoint(params)
+        self.backbone_options = configure_finding_checkpoint(params)
         validate_input_representation(params)
         if getattr(params, "input_representation", "center_only") == AUX_REPRESENTATION:
             params["return_dict"] = True
@@ -104,7 +104,6 @@ class DownstreamTrainer():
         )
         self.backbone_sha256 = None
         self.backbone_reference_sha256 = None
-        self.backbone_options = finding_backbone_options(params)
         self.use_amp = bool(getattr(self.params, 'use_amp', True))
         print("running on rank {} with world size {}".format(self.world_rank, self.world_size))
 
@@ -254,21 +253,9 @@ class DownstreamTrainer():
 
         source = self.backbone_options["source"]
         if source in RANDOM_SOURCES:
-            control = random_backbone(self.params, self.backbone_options["init_seed"])
-            if source == "checkpoint_embed_random_body":
-                checkpoint, self.backbone_reference_sha256 = load_pretrained_checkpoint(
-                    self.params.pretrained_ckpt, self.params,
-                )
-                validate_checkpoint_hilbert_grid(checkpoint, self.params)
-                validate_checkpoint_architecture(checkpoint, self.model, "backbone")
-                state = {key.removeprefix("module."): value for key, value in checkpoint["model_state"].items()}
-                control.embedder.load_state_dict(
-                    {key.removeprefix("embedder."): value for key, value in state.items()
-                     if key.startswith("embedder.")},
-                    strict=True,
-                )
-            self.backbone_sha256 = backbone_fingerprint(control)
-            self.model = control
+            self.model, self.backbone_sha256, self.backbone_reference_sha256 = build_random_control(
+                self.params, self.backbone_options, self.model,
+            )
 
         self.model = self.model.to(self.device)
         if self.world_rank == 0:
@@ -924,13 +911,7 @@ class DownstreamTrainer():
     def predict_batch(self, model_input, mask, *, pretrain):
         features = None
         if pretrain:
-            options = getattr(self, "backbone_options", {})
-            with torch.no_grad(), frozen_matmul_precision(options.get("matmul_precision"), model_input):
-                if options.get("readout") == "final_normalized":
-                    features = self.model(model_input, return_final=True)
-                else:
-                    _, levels, _ = self.model(model_input, return_z=True)
-                    features = torch.stack(levels)
+            features = read_backbone_features(self.model, model_input, getattr(self, "backbone_options", None))
         return self.down_model(model_input, feature=features, pretrain=pretrain, padding_mask=mask)
 
     def _compute_batch_loss(self, batch, pretrain=False):

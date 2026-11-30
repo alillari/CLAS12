@@ -12,8 +12,9 @@ from torch import nn
 from fm4npp.models.frozen_backbone import backbone_fingerprint, random_backbone
 from fm4npp.models.mambagpt import MambaGPT
 from train.downstream.eval.evaluate_track_finding import configure_evaluation_backbone, load_checkpoint
+from train.downstream.backbone_attachment import backbone_options
 from train.downstream.finding_backbone import (
-    configure_finding_checkpoint, finding_backbone_options, finding_head_state,
+    configure_finding_checkpoint, finding_head_state,
 )
 from train.downstream.track_finding_contract import decoder_settings
 from train.downstream.track_finding_trainer import DownstreamTrainer
@@ -61,7 +62,7 @@ class FindingBackboneReadoutTests(unittest.TestCase):
         trainer = object.__new__(DownstreamTrainer)
         trainer.params = params
         trainer.device = torch.device("cpu")
-        trainer.backbone_options = finding_backbone_options(params)
+        trainer.backbone_options = backbone_options(params)
         # Linear residual blocks make this test independent of fused CUDA kernels.
         model = MambaGPT(embed_dim=16, num_layers=0, klen=1, embed_method="pos_only")
         model.mamba_layers.extend(nn.Linear(16, 16) for _ in range(2))
@@ -129,7 +130,7 @@ class FindingBackboneReadoutTests(unittest.TestCase):
                     configure_evaluation_backbone(self.params(), {"use_pretrained_backbone": False}, checkpoint)
                 use_backbone = configure_evaluation_backbone(params, {}, checkpoint)
                 self.assertTrue(use_backbone)
-                trainer.backbone_options = finding_backbone_options(params)
+                trainer.backbone_options = backbone_options(params)
                 self.assertEqual(trainer.backbone_options, options)
                 trainer.backbone_sha256 = "weight-fingerprint"
                 trainer.model = nn.Identity()
@@ -163,10 +164,10 @@ class FindingBackboneReadoutTests(unittest.TestCase):
              "verified Mamba1 or Mamba3"),
             (self.params(backbone_source="checkpoint_embed_random_body", backbone_init_seed=101),
              "requires a backbone checkpoint"),
-            (self.params(backbone_readout="final_normalized"), "requires a frozen Mamba backbone"),
+            (self.params(backbone_readout="final_normalized"), "requires a frozen backbone"),
         ):
             with self.subTest(params=params), self.assertRaisesRegex(ValueError, message):
-                finding_backbone_options(params)
+                backbone_options(params)
 
 
 if __name__ == "__main__":

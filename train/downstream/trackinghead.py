@@ -4,6 +4,7 @@ import torch.nn as nn
 from fm4npp.models.embed import *
 from fm4npp.models.rmsnorm import RMSNorm
 from fm4npp.models.mamba_config import adapter_options, build_adapter_layer, apply_adapter_layer
+from train.downstream.backbone_attachment import mix_backbone_features
 
 
 class SelfAttentionBlock(nn.Module):
@@ -262,14 +263,8 @@ class MambaAttentionHead(nn.Module):
                 padding_mask = x[..., 0] != -100
             x = x.masked_fill(~padding_mask[..., None], 0.)
         # Input processing
-        if pretrain and self.weighted_avg_weights is None:
-            x = feature
-        elif pretrain:
-            x = feature.permute(1, 2, 0, 3)
-            weights = torch.softmax(self.weighted_avg_weights, dim=0)
-            # Ensure dtype consistency for einsum operation
-            weights = weights.to(x.dtype)
-            x = torch.einsum('bsnd,n->bsd', x, weights)
+        if pretrain:
+            x = mix_backbone_features(feature, self.weighted_avg_weights)
         else:
             x = self.embedder(x)
             if isinstance(x, tuple):

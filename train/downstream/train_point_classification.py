@@ -8,7 +8,10 @@ import sys
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
 from fm4npp.utils import YParams
-from fm4npp.pretrained import add_backbone_arguments, configure_pretrained_backbone
+from fm4npp.pretrained import add_backbone_arguments
+from train.downstream.backbone_attachment import (
+    add_attachment_arguments, apply_attachment_overrides, configure_attachment, uses_frozen_backbone,
+)
 from fm4npp.artifact_paths import artifact_path
 from train.downstream.noise_checkpoint import require_single_process, file_sha256
 
@@ -16,6 +19,7 @@ from train.downstream.noise_checkpoint import require_single_process, file_sha25
 def parse_args(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     add_backbone_arguments(parser)
+    add_attachment_arguments(parser)
     parser.add_argument('--yaml_config', required=True)
     parser.add_argument('--config', required=True)
     parser.add_argument('--run_num', default='0')
@@ -43,7 +47,8 @@ def configure_training(params, args):
     if args.eventnumber is not None:
         params['limit_data'] = True
     params['seed'] = getattr(params, 'seed', 42)
-    configure_pretrained_backbone(
+    apply_attachment_overrides(params, args)
+    configure_attachment(
         params, enabled=args.usepretrain, checkpoint=args.pretrained_ckpt,
         backbone=args.backbone, catalog=args.backbone_catalog, root=args.backbone_root,
     )
@@ -60,7 +65,7 @@ def main(argv=None):
     trainer = DownstreamTrainer(params, args)
     try:
         trainer.launch()
-        trainer.train(pretrain=bool(params.pretrained_ckpt), train_from_checkpoint=False)
+        trainer.train(pretrain=uses_frozen_backbone(params, trainer.backbone_options), train_from_checkpoint=False)
         if params.task == 'nid':
             from train.downstream.hdf5_benchmark_utils import write_json
             write_json(Path(params.checkpoint_dir) / 'training_run.json', dict(

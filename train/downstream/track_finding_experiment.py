@@ -22,7 +22,8 @@ sys.path.insert(0, str(REPO_ROOT))
 sys.path.insert(0, str(DOWNSTREAM_DIR))
 
 from fm4npp.models.mamba_config import backbone_version, adapter_options
-from train.downstream.finding_backbone import configure_finding_checkpoint, finding_backbone_options
+from train.downstream.backbone_attachment import apply_attachment_overrides
+from train.downstream.finding_backbone import configure_finding_checkpoint
 from fm4npp.utils import YParams
 from fm4npp.datasets.track_eligibility import configure_primary_track_cut
 from fm4npp.artifact_paths import artifact_path
@@ -142,19 +143,11 @@ def resolve_params(config: TrackFindingExperimentConfig) -> YParams:
     if config.seed is not None:
         params.seed = int(config.seed)
 
-    for key in ("backbone_source", "backbone_readout", "backbone_init_seed", "backbone_matmul_precision"):
-        override = getattr(config, key)
-        if override is not None:
-            params[key] = override
-    enabled = config.usepretrain
-    if getattr(params, "backbone_source", None) == "adapter_only" and enabled is None:
-        enabled = False
+    apply_attachment_overrides(params, config)
     configure_finding_checkpoint(
-        params, enabled=enabled, checkpoint=config.pretrained_ckpt,
+        params, enabled=config.usepretrain, checkpoint=config.pretrained_ckpt,
         backbone=config.backbone, catalog=config.backbone_catalog, root=config.backbone_root,
     )
-
-    finding_backbone_options(params)
 
     params.log_file_name = config.log_file_name or (
         f"{config.config}_track_finding_d{params.limit_size}_{config.run_num}.log"

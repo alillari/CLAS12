@@ -123,7 +123,7 @@ Check loss trends and the best validation point. Logged LR describes the
 scheduler; with `use_mup`, rank > 1 parameter groups also receive width scaling
 as explained in the recipe reference. Resume restores compatible optimizer and
 scheduler state, but follows epoch-based data iteration rather than an exact
-mid-epoch cursor. Optional W&B logging in this pretrainer is offline.
+mid-epoch cursor.
 
 New checkpoints include `backbone_config` with the factory's effective settings
 and the configured input contract. The shared [backbone resolver](../PRETRAINED_BACKBONES.md)

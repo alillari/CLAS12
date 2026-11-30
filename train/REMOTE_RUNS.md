@@ -162,9 +162,8 @@ training trees too. Copy/render campaign manifests **for the container paths**;
 a laptop or host absolute path is not automatically translated by Docker.
 
 Use `/results` for every durable output. Read-only source also means bytecode,
-Matplotlib, Triton/extension and optional W&B caches need writable destinations.
-The example redirects common caches and disables source bytecode writes. If
-using W&B, select its mode explicitly and place its files under `/results` too.
+Matplotlib and Triton/extension caches need writable destinations.
+The example redirects common caches and disables source bytecode writes.
 
 ## 4. Launch detached and reconnect later
 
@@ -195,8 +194,7 @@ memory allocation for worker IPC, not a CPU/GPU memory limit. Increase it if
 measured loader needs justify it. `--gpus all` exposes available GPUs; it does
 not reserve an idle GPU or coordinate with other jobs. On a multi-GPU host,
 select the agreed device explicitly. CPU/RAM/worker allocations also need to
-fit the host workload. `--network none` fits local data/offline logging; online
-W&B requires an appropriate network setting and account configuration.
+fit the host workload. Jobs that use local data and logs can run with `--network none`.
 
 ## 5. Monitor processes, progress and completion
 

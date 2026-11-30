@@ -154,8 +154,7 @@ New metadata also checks block options that may affect behavior without
 changing weight shapes. Frozen-backbone adapter loading also checks the saved
 backbone architecture when that metadata is available. Pretraining checkpoints
 now save and restore scheduler state as well as model and optimizer state;
-older files remain loadable. The current rank-based width-transfer and optional
-offline W&B paths are preserved. Matrix-group scaling applies to all matrix
+older files remain loadable. Rank-based width transfer scales all matrix
 subgroups when Mamba3 adds no-decay groups. Optimizer parameter names are saved;
 known older layouts are remapped with shape checks and ambiguity rejection.
 Epoch-based iteration is retained; the data cursor is not restored exactly.

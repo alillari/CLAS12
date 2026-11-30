@@ -87,7 +87,8 @@ class TrackFindingRetirementTest(unittest.TestCase):
                 self.params.track_eligibility_contract = {"policy": "stale_checkpoint"}
                 self.device = "cpu"
                 self.val_data_loader = FakeLoader([batch])
-                self.down_model = lambda *a, **kw: {"class_probs": classes, "mask_probs": masks}
+                self.backbone_options = {"source": "adapter_only"}
+                self.backbone_sha256 = None
                 self.output_dir = Path(args.root_dir).parent
 
             def launch(self):
@@ -96,6 +97,9 @@ class TrackFindingRetirementTest(unittest.TestCase):
             def cleanup(self):
                 pass
 
+            def predict_batch(self, inputs, mask, *, pretrain):
+                return {"class_probs": classes, "mask_probs": masks}
+
             def _unpack_batch(self, batch):
                 return batch["points"], batch["labels"], None, None
 
@@ -103,11 +107,13 @@ class TrackFindingRetirementTest(unittest.TestCase):
             root = Path(directory)
             model = root / "model.yaml"
             model.write_text("model:\n  track_target_mode: signal_only\n  validation_ari_mode: inclusive\n")
+            checkpoint = root / "adapter.pth"
+            torch.save({}, checkpoint)
             for sweep in (False, True):
                 with self.subTest(sweep=sweep):
                     out = root / ("sweep" if sweep else "evaluation")
                     analysis = {"model_yaml": str(model), "model_config": "model",
-                                "checkpoint": "unused.pth", "output_dir": str(out),
+                                "checkpoint": str(checkpoint), "output_dir": str(out),
                                 "max_samples": 20, "assignment_option": 2,
                                 "assignment_threshold": .2, "evaluate_coatjava": True}
                     config = root / "analysis.json"

@@ -77,10 +77,14 @@ def validate_noise_data(checkpoint, data_contract, cohort_digest):
         raise ValueError('Noise checkpoint training cohort does not match the configured data')
 
 
-def training_contract(params):
+def training_contract(params, *, frozen=None, backbone_sha256=None):
     path = getattr(params, 'pretrained_ckpt', None)
-    return dict(version=1, task='nid', mode='frozen' if path else 'adapteronly',
-                backbone_sha256=file_sha256(path) if path else None)
+    if frozen is None:
+        frozen = bool(path)
+    if frozen and backbone_sha256 is None:
+        backbone_sha256 = file_sha256(path)
+    return dict(version=1, task='nid', mode='frozen' if frozen else 'adapteronly',
+                backbone_sha256=backbone_sha256)
 
 
 def validate_noise_checkpoint(checkpoint, current):

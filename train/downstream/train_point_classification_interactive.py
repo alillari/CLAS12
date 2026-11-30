@@ -32,6 +32,7 @@ PROJECT_ROOT = os.path.abspath(os.path.join(SCRIPT_DIR, '../..'))
 # ensure fm4npp modules can be found
 sys.path.insert(0, PROJECT_ROOT)
 
+from train.downstream.backbone_attachment import uses_frozen_backbone
 from fm4npp.utils import YParams
 from point_classification_trainer import DownstreamTrainer
 
@@ -215,7 +216,7 @@ def main():
         print("Starting training loop...")
         checkpoint_path = None
         trainer.train(
-            pretrain=args.usepretrain,
+            pretrain=uses_frozen_backbone(params, trainer.backbone_options),
             train_from_checkpoint=False,
             checkpoint_path=checkpoint_path
         )

@@ -3,6 +3,7 @@
 from collections.abc import Mapping
 
 from fm4npp.datasets.track_eligibility import primary_track_eligibility_contract
+from train.downstream.finding_backbone import checkpoint_backbone_options
 
 
 SIGNAL_ONLY = "signal_only"
@@ -69,7 +70,8 @@ def decoder_settings(params, head=None):
     return settings
 
 
-def validate_checkpoint_forward(checkpoint, current_decoder, use_pretrained, backbone_sha256):
+def validate_checkpoint_forward(checkpoint, current_decoder, use_pretrained, backbone_sha256,
+                                *, backbone_options=None, reference_sha256=None):
     saved = checkpoint.get("forward_config")
     if saved is None:
         # Historical checkpoints saved vars(YParams). The resolved attributes
@@ -87,6 +89,16 @@ def validate_checkpoint_forward(checkpoint, current_decoder, use_pretrained, bac
             raise ValueError("Frozen track finding requires a loaded pretrained backbone checkpoint")
         if "forward_config" in checkpoint and saved["backbone_sha256"] != backbone_sha256:
             raise ValueError("Track-finding checkpoint was trained with different pretrained backbone weights")
+    saved_options = checkpoint_backbone_options(checkpoint)
+    if saved_options is not None and saved_options != backbone_options:
+        raise ValueError("Track-finding checkpoint backbone source, readout, seed or precision differs")
+    if saved_options is None and backbone_options is not None and (
+        backbone_options["readout"] != "layer_mixture"
+        or backbone_options["source"] not in ("checkpoint", "adapter_only")
+    ):
+        raise ValueError("Legacy track-finding checkpoint requires the layer mixture and original backbone source")
+    if saved.get("backbone_reference_sha256") != reference_sha256:
+        raise ValueError("Track-finding checkpoint uses a different reference embedder checkpoint")
     validate_track_finding_modes(saved["decoder"], source="checkpoint decoder")
     if saved["decoder"] != current_decoder:
         raise ValueError(f"Track-finding decoder mismatch: saved {saved['decoder']!r}, requested {current_decoder!r}")

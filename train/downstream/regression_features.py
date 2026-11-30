@@ -6,7 +6,9 @@ from numbers import Integral
 import torch
 import torch.nn.functional as F
 
+from fm4npp.models.frozen_backbone import frozen_matmul_precision
 from fm4npp.models.mamba_config import value
+from train.downstream.backbone_attachment import read_backbone_features
 
 
 def regression_encoding_config(params):
@@ -63,9 +65,7 @@ def with_regression_precision(run):
     return wrapped
 
 
-def _capture_features(model, points, feature_kind):
-    if feature_kind == 'accumulated_states':
-        return torch.stack(model(points, return_z=True)[1])
+def _capture_residual_updates(model, points):
     backbone = getattr(model, 'module', model)
     layers = getattr(backbone, 'mamba_layers', None)
     if layers is None or not len(layers):
@@ -86,12 +86,12 @@ def _capture_features(model, points, feature_kind):
     return torch.stack(updates)
 
 
-def regression_backbone_features(model, points, params):
-    """Return [layer,batch,token,channel] features in the original sample order.
+def regression_backbone_features(model, points, params, options=None):
+    """Return downstream features in the original sample order.
 
     Canonical batches split larger evaluation batches and pad shorter ones.
     Padding uses the input sentinel and is removed before the adapter sees it.
-    Callers own eval/no_grad mode, as with an ordinary backbone forward.
+    Callers own eval mode, as with an ordinary backbone forward.
     """
     config = regression_encoding_config(params)
     size, length = points.shape[:2]
@@ -102,16 +102,25 @@ def regression_backbone_features(model, points, params):
         raise ValueError(f'Input sequence length {length} exceeds backbone_sequence_padding={sequence_size}')
     batch_size = config['batch_padding'] or size
     features = []
+    options = options or {}
+    stack_layers = options.get("readout") != "final_normalized"
+    residual_updates = config['feature_kind'] == 'residual_updates'
+    if residual_updates and not stack_layers:
+        raise ValueError("final_normalized cannot be combined with residual_updates")
     for begin in range(0, size, batch_size):
         part = points[begin:begin+batch_size]
         count = part.shape[0]
         if sequence_size != length or batch_size != count:
             part = F.pad(part, (0, 0, 0, sequence_size-length, 0, batch_size-count), value=-100.)
-        part_features = _capture_features(model, part, config['feature_kind'])
+        if residual_updates:
+            with torch.no_grad(), frozen_matmul_precision(options.get("matmul_precision"), part):
+                part_features = _capture_residual_updates(model, part)
+        else:
+            part_features = read_backbone_features(model, part, options)
         # Keep just the cropped features when multiple padded chunks are needed.
-        part_features = part_features[:, :count, :length].contiguous()
-        features.append(part_features)
-    return features[0] if len(features) == 1 else torch.cat(features, dim=1)
+        cropped = part_features[:, :count, :length] if stack_layers else part_features[:count, :length]
+        features.append(cropped.contiguous())
+    return features[0] if len(features) == 1 else torch.cat(features, dim=int(stack_layers))
 
 
 def validate_regression_encoding(checkpoint, params):

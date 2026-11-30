@@ -137,7 +137,7 @@ def build_mamba_block(version, *, d_model, d_state=64, d_conv=4, expand=2, block
     return block
 
 
-def build_backbone(params, default="mamba2"):
+def build_backbone(params, default="mamba2", *, mamba3_head_at_construction=False):
     # Import lazily so config inspection does not initialize CUDA extensions.
     version = backbone_version(params, default)
     common = dict(embed_dim=value(params, "embed_dim", 512),
@@ -160,9 +160,13 @@ def build_backbone(params, default="mamba2"):
         d_conv = options.pop("d_conv", 4)
         expand = options.pop("expand", 2)
         cls = {"mamba1": Mamba1GPT, "mamba2": MambaGPT, "mamba3": Mamba3GPT}[version]
+        if version == "mamba3" and mamba3_head_at_construction:
+            options_for_head = {"output_dim": _output_dim(params, common["klen"])}
+        else:
+            options_for_head = {}
         model = cls(**common, d_state=d_state, d_conv=d_conv, expand=expand,
                     pos_dim=value(params, "pos_dim", 3), aux_dim=value(params, "aux_dim", 4),
-                    block_kwargs=options)
+                    block_kwargs=options, **options_for_head)
         return _finish_backbone(model, params, version, common)
     common["num_heads"] = value(params, "num_heads_backbone", 4)
     common["mlp_ratio"] = value(params, "mlp_ratio", 2.0)
@@ -177,13 +181,18 @@ def build_backbone(params, default="mamba2"):
     return _finish_backbone(model, params, version, common)
 
 
+def _output_dim(params, klen):
+    output_dim = value(params, "backbone_output_dim",
+                       klen * (4 if value(params, "use_sincos_target", False) else 3))
+    if isinstance(output_dim, bool) or int(output_dim) != output_dim or output_dim <= 0:
+        raise ValueError("backbone_output_dim must be a positive integer")
+    return int(output_dim)
+
+
 def _finish_backbone(model, params, version, common):
     """Keep historical state keys while supporting different pretraining targets."""
     from fm4npp.pretrained import BLOCK_KEYS
-    output_dim = value(params, "backbone_output_dim",
-                       common["klen"] * (4 if value(params, "use_sincos_target", False) else 3))
-    if isinstance(output_dim, bool) or int(output_dim) != output_dim or output_dim <= 0:
-        raise ValueError("backbone_output_dim must be a positive integer")
+    output_dim = _output_dim(params, common["klen"])
     if output_dim != model.output_layer.out_features:
         model.output_layer = torch.nn.Linear(model.output_layer.in_features, int(output_dim))
     config = dict(backbone_version=version, embed_dim=common["embed_dim"],

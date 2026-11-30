@@ -16,6 +16,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
 from fm4npp.utils import YParams
 from train.downstream.point_classification_trainer import DownstreamTrainer
+from fm4npp.pretrained import add_backbone_arguments
+from train.downstream.backbone_attachment import configure_attachment_for_evaluation, uses_frozen_backbone
 from train.downstream.noise_checkpoint import restore_evaluation_config, require_single_process
 
 def main():
@@ -65,6 +67,7 @@ def main():
         help="Batch size for evaluation",
     )
     parser.add_argument("--global_log_dir", default='globallogs', type=str, help="Global dir to store logging only")
+    add_backbone_arguments(parser)
     parser.add_argument("--pretrained_ckpt", help="Optional backbone checkpoint; omitted for AdapterOnly")
     parser.add_argument("--task", choices=("pid", "nid"))
     parser.add_argument("--validation_events", type=int, help="Override calibration cohort size")
@@ -75,10 +78,10 @@ def main():
     require_single_process(params.task)
     hdf5_noise = params.task == 'nid' and getattr(params, 'reader_type', None) == 'hdf5'
     checkpoint_path = os.path.abspath(args.checkpoint)
+    saved = torch.load(checkpoint_path, map_location="cpu", weights_only=False)
     if hdf5_noise:
         # Restore training architecture, preprocessing and cohort selection. Only
         # data locations and evaluation batch/worker counts may come from this YAML.
-        saved = torch.load(checkpoint_path, map_location='cpu', weights_only=False)
         restore_evaluation_config(params, saved, args.validation_events)
     else:
         params['limit_size'] = 1  # Unused training view for legacy inference.
@@ -94,6 +97,11 @@ def main():
     params['batch_size'] = args.eval_batch_size
     params['valid_batch_size'] = args.eval_batch_size
     params['pretrained_ckpt'] = args.pretrained_ckpt
+    options = configure_attachment_for_evaluation(
+        params, saved, checkpoint=args.pretrained_ckpt, backbone=args.backbone,
+        catalog=args.backbone_catalog, root=args.backbone_root,
+    )
+    del saved
     params['continue_from_best'] = False
     params['log_file_name'] = f'{args.config}_eval_{params.task}_{args.run_num}.log'
 
@@ -112,7 +120,7 @@ def main():
             export_noise_evaluation(trainer, log_dir, checkpoint_path, args.eventnumber)
         else:
             trainer.inference(checkpoint_path=checkpoint_path,
-                              pretrain=bool(args.pretrained_ckpt), logfile=logfile)
+                              pretrain=uses_frozen_backbone(params, options), logfile=logfile)
     finally:
         trainer.cleanup()
 

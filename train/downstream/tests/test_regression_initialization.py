@@ -1,12 +1,16 @@
 import copy
+import random
 import tempfile
 import unittest
 from unittest.mock import patch
 
+import numpy as np
 import torch
 
 from train.downstream.model import MambaTrackRegressionHead
-from train.downstream.regression_initialization import initialize_regression_adapter
+from train.downstream.regression_initialization import (
+    initialize_regression_adapter, seeded_adapter_initialization,
+)
 from train.downstream.tests import test_validation_loss_training as training_tests
 
 
@@ -151,6 +155,81 @@ class RegressionInitializationTest(unittest.TestCase):
                     for name, value in trainer.down_model.state_dict().items():
                         torch.testing.assert_close(value, saved['model_state_dict'][name], rtol=0, atol=0)
                     self.assertEqual(trainer.adapter_ssm_initialization, mode or 'constructor')
+
+
+    def test_adapter_seed_decouples_weights_from_backbone_rng_consumption(self):
+        states = []
+        for draws in (12, 10000):
+            torch.rand(draws)
+            with seeded_adapter_initialization(23):
+                model = head()
+                initialize_regression_adapter(model, "constructor")
+            states.append(model.state_dict())
+        for key in states[0]:
+            torch.testing.assert_close(states[0][key], states[1][key], rtol=0, atol=0)
+
+    def test_seed_restores_training_rng_even_on_failure(self):
+        devices = ["cpu"]
+        if torch.cuda.is_available():
+            devices.append(torch.cuda.current_device())
+        for device in devices:
+            for seed in (23, 42):
+                with self.subTest(device=device, seed=seed):
+                    torch_state = torch.get_rng_state()
+                    cuda_state = torch.cuda.get_rng_state(device) if isinstance(device, int) else None
+                    numpy_state, python_state = np.random.get_state(), random.getstate()
+                    with self.assertRaisesRegex(RuntimeError, "initialization failed"):
+                        with seeded_adapter_initialization(seed, device):
+                            model = head().to(device)
+                            initialize_regression_adapter(model)
+                            np.random.rand()
+                            random.random()
+                            raise RuntimeError("initialization failed")
+                    self.assertTrue(torch.equal(torch_state, torch.get_rng_state()))
+                    if cuda_state is not None:
+                        self.assertTrue(torch.equal(cuda_state, torch.cuda.get_rng_state(device)))
+                    self.assertEqual(python_state, random.getstate())
+                    np.testing.assert_array_equal(numpy_state[1], np.random.get_state()[1])
+                    self.assertEqual(numpy_state[2:], np.random.get_state()[2:])
+
+    def test_omitted_seed_keeps_normal_training_rng_progression(self):
+        torch_state = torch.get_rng_state()
+        with seeded_adapter_initialization(None):
+            torch.rand(5)
+        actual = torch.get_rng_state()
+        torch.set_rng_state(torch_state)
+        torch.rand(5)
+        self.assertTrue(torch.equal(actual, torch.get_rng_state()))
+
+    def test_invalid_adapter_seed_reports_config_key(self):
+        for seed in (True, 1.5, -1, 2**32):
+            with self.subTest(seed=seed), self.assertRaisesRegex(ValueError, "adapter_initialization_seed"):
+                with seeded_adapter_initialization(seed):
+                    self.fail("Invalid seed was accepted")
+
+    def test_adapter_seed_provenance_survives_resume(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            trainer = training_tests.ValidationLossTrainingTest().trainer(tmp)
+            trainer.params.update(
+                embed_dim=64, num_layers_backbone=2, num_output_classes=3,
+                embed_method="pos_only", pe_method="nerf", max_lr=.001, min_lr=.0001,
+                warmup_steps=0, max_optimizer_steps=1, scheduler_first_cycle_steps=2,
+                log_file_name="initialization.log", adapter_initialization_seed=42,
+            )
+            with patch.object(trainer, "_train_by_optimizer_step"), \
+                    patch.object(trainer, "_finish_validation"):
+                trainer.train(pretrain=False)
+                checkpoint_path = trainer._save_checkpoint("initial.pth", 0, .1)
+                saved = torch.load(checkpoint_path, weights_only=False)
+                self.assertEqual(saved["adapter_initialization_seed"], 42)
+                trainer.params["adapter_initialization_seed"] = 23
+                trainer.train(pretrain=False, train_from_checkpoint=True, checkpoint_path=checkpoint_path)
+
+            self.assertEqual(trainer.adapter_initialization_seed, 42)
+            resumed = torch.load(trainer._save_checkpoint("resumed.pth", 1, .1), weights_only=False)
+            self.assertEqual(resumed["adapter_initialization_seed"], 42)
+            for name, value in resumed["model_state_dict"].items():
+                torch.testing.assert_close(value, saved["model_state_dict"][name], rtol=0, atol=0)
 
 
 if __name__ == "__main__":

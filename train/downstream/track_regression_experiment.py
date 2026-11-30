@@ -25,6 +25,7 @@ from fm4npp.models.mamba_config import backbone_version, adapter_options
 from fm4npp.pretrained import configure_pretrained_backbone
 from fm4npp.utils import YParams
 from fm4npp.artifact_paths import artifact_path
+from train.downstream.regression_features import regression_encoding_config
 from train.downstream.regression_utils import validate_regression_training
 from train.downstream.validation_config import configure_validation
 from train.downstream.physics_checkpoints import MOMENTUM_TASKS, resolve_config as resolve_physics_config, selection_mode
@@ -227,6 +228,8 @@ def train_experiment(
             "backbone_version": backbone_version(params),
             "adapter_version": adapter_options(params)["adapter_version"],
             "adapter_ssm_initialization": trainer.adapter_ssm_initialization,
+            "adapter_initialization_seed": trainer.adapter_initialization_seed,
+            "backbone_encoding": regression_encoding_config(params),
             "hostname": socket.gethostname(),
             "git_commit": git_commit(),
             "data_root": json_safe(getattr(params, "data_root", None)),

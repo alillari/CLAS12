@@ -305,6 +305,10 @@ def validate_regression_checkpoint_inputs(checkpoint, state_dict, use_pretrained
             f"requested {use_pretrained_backbone!r}"
         )
 
+    saved_readout = checkpoint.get("pretrained_readout", saved_params.get("pretrained_readout", "features"))
+    if saved_readout != "features" or any(key.startswith("feature_proj.") for key in state_dict):
+        raise ValueError("This adapter checkpoint requires the experimental coordinate readout from PR #30.")
+
     scorer_keys = {key for key in state_dict if key.startswith("pool_score.")}
     inferred_pooling = "attention" if scorer_keys else "mean"
     saved_pooling = checkpoint.get("pooling", saved_params.get("pooling", inferred_pooling))

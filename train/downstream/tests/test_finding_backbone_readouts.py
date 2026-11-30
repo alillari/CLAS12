@@ -101,7 +101,7 @@ class FindingBackboneReadoutTests(unittest.TestCase):
                 params = self.params()
                 options = {"source": "random", "readout": readout, "init_seed": 101,
                            "init_recipe": "mamba3_native" if archived else "mamba1_legacy",
-                           "matmul_precision": "highest"}
+                           "matmul_precision": "high" if archived else "highest"}
                 trainer = object.__new__(DownstreamTrainer)
                 trainer.params = params
                 trainer.device = torch.device("cpu")

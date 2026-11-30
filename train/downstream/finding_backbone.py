@@ -45,8 +45,9 @@ def checkpoint_backbone_options(checkpoint):
         raise ValueError("Inconsistent conventional finder backbone metadata")
     if random and audit.get("control", {}).get("state_sha256") != forward["backbone_sha256"]:
         raise ValueError("Inconsistent conventional finder random backbone fingerprint")
+    # The conventional audit exported on the GB10 image with PyTorch's high setting.
     return {"source": source, "readout": readout, "init_seed": seed,
-            "init_recipe": "mamba3_native" if random else None, "matmul_precision": "highest"}
+            "init_recipe": "mamba3_native" if random else None, "matmul_precision": "high"}
 
 
 def apply_checkpoint_backbone_options(params, checkpoint):

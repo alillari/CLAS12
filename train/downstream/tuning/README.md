@@ -82,7 +82,6 @@ worse. Inspect per-seed curves and endpoint behavior before increasing budgets.
       config/resolved_config.json
       checkpoints/trial_000000_seed_11_adapter_checkpoint.pth
       train/artifacts.json
-      wandb/                         # optional local W&B directory
     seed_17/ ...
     seed_23/ ...
     trial_result.json
@@ -115,18 +114,3 @@ in log space and retain interactions. If good fits still improve near the
 budget limit, test longer training under a new protocol. Confirm candidates on
 fresh seeds and score a separate final cohort after selection; trial importance
 and an Optuna winner alone do not establish generalization.
-
-## Optional W&B logging
-
-W&B is disabled by default. Add `--wandb-mode offline` or `online` and optionally
-`--wandb-project`, `--wandb-entity`, `--wandb-dir` to the worker. This requires
-`wandb` installed; online mode also needs the usual account configuration.
-There is **one run per trial/seed**, grouped by study. Without `--wandb-dir`,
-local files go beneath that seed's `wandb/` directory (W&B may add another
-`wandb/` level inside it). Sync the actual `offline-run-*` directory reported
-by W&B with its `wandb sync` CLI.
-
-Logs include training/validation loss, LR, best loss/step, update and epoch.
-The integration sends configs and scalar metrics; it does not upload raw data
-or checkpoints as W&B artifacts. SQLite and local receipts remain the inputs
-for the analyzer and recipe import.

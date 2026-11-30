@@ -67,7 +67,6 @@ figures/
 *.err
 
 # Experiment tracking
-wandb/
 mlruns/
 lightning_logs/
 tensorboard/

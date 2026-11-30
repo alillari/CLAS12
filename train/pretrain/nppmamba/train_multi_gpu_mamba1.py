@@ -35,15 +35,6 @@ from cosine_annealing_warmup import CosineAnnealingWarmupRestarts
 
 VALIDATION_METRIC = "mse_per_valid_coordinate_v1"
 
-# [W&B] Optional experiment tracking. Enabled per-config via `use_wandb: true`.
-# Runs in OFFLINE mode (no account needed): logs are written to ./wandb/ locally
-# and can be synced/inspected later with `wandb sync` or viewed with `wandb offline`.
-try:
-    import wandb
-    _WANDB_AVAILABLE = True
-except ImportError:
-    _WANDB_AVAILABLE = False
-
 
 def count_parameters(model):
     return sum(p.numel() for p in model.parameters() if p.requires_grad)
@@ -231,23 +222,6 @@ class Trainer():
         # already-scaled checkpoint rates; do not scale again after restoring.
         self._scale_mup_matrix_lr()
 
-        # [W&B] Optional offline experiment tracking (no account needed).
-        # Enable per-config with `use_wandb: true`. Logs hyperparameters,
-        # train loss/lr, and val loss. Written locally to <root_dir>/wandb/.
-        self.use_wandb = getattr(params, 'use_wandb', False) and _WANDB_AVAILABLE and self.world_rank == 0
-        if self.use_wandb:
-            os.environ['WANDB_MODE'] = 'offline'
-            wandb.init(
-                project='clas12-fm4npp',
-                name=f"{getattr(params, 'save_version', 'run')}_{args.run_num}",
-                config={k: v for k, v in vars(params).items()
-                        if isinstance(v, (int, float, str, bool))},
-                dir=os.path.join(args.root_dir, 'wandb'),
-            )
-            print("[W&B] offline logging enabled")
-        elif getattr(params, 'use_wandb', False) and not _WANDB_AVAILABLE:
-            print("[W&B] use_wandb requested but wandb not installed -- skipping.")
-
         # Load checkpoint if exists (previously dead code -- never ran)
         self.restore_checkpoint()
 
@@ -388,8 +362,6 @@ class Trainer():
                 if self.iters % 100 == 0:
                     print(f'Iter {self.iters}: loss={value:.4f}')
                 self.log_globalfile('train', self.iters, value, lr)
-                if self.use_wandb:
-                    wandb.log({'train/loss': value, 'train/lr': lr}, step=self.iters)
 
             finished = self.iters >= self.params.total_steps
             if finished or self.iters % self.params.n_eval_steps == 0:
@@ -448,8 +420,6 @@ class Trainer():
         if self.world_rank == 0:
             self.log_infile(tolog)
             self.log_globalfile('val', self.iters, float(self.logs['val_loss']), self.scheduler.get_lr()[0])
-            if self.use_wandb:
-                wandb.log({'val/loss': float(self.logs['val_loss'])}, step=self.iters)
 
         self.model.train()
         return 0
@@ -486,9 +456,6 @@ class Trainer():
             print("\n" + "="*80)
             print("TRAINING COMPLETE")
             print("="*80)
-
-        if self.use_wandb:
-            wandb.finish()
 
 
 def main():

@@ -43,6 +43,49 @@ resume those with the original effective value. The resume-specific dropout
 check is skipped for inference, which disables dropout; ordinary architecture
 checks still apply.
 
+### Frozen backbone feature encoding
+
+Pick the Mamba feature representation with `backbone_feature_kind`.
+`accumulated_states` is the default and extracts the running state after each
+block's residual addition. `residual_updates` extracts the block outputs
+before each addition. Checkpoints record the feature policy and require the
+same policy for evaluation and training resume.
+
+Older checkpoints with no recorded feature policy are interpreted as
+`accumulated_states`. When the original training code or run records establish
+that an unmarked checkpoint used residual updates, set both keys in the model
+YAML for evaluation or resume:
+
+```yaml
+backbone_feature_kind: residual_updates
+legacy_backbone_feature_kind: residual_updates
+```
+
+A saved policy takes precedence. A new checkpoint written after resume
+records the recovered policy explicitly.
+
+Mamba3 can produce different features for the same tracks when the batch or
+sequence dimensions change. The following opt-in configuration reproduced
+the cached features for the qualified Mike M4 and M5 runs:
+
+```yaml
+backbone_sequence_padding: 128
+backbone_batch_padding: 128
+regression_matmul_precision: highest
+```
+
+The backbone receives padded batches of the configured shape and the adapter
+receives the features for the original samples and token slots. Larger batches
+are split. The configured sequence length must cover the input tensor's token
+dimension. Both padding options default to zero, which uses the input dimensions.
+
+The precision option defaults to `default`, which uses the process settings.
+`highest` disables TF32 and BF16 reduced-precision reductions during momentum
+training and evaluation, and restores the prior PyTorch settings afterward.
+Mamba3 can still use BF16 internally. The fixed dimensions can add substantial
+GPU work for short tracks. Use the same saved encoding settings for training,
+validation and evaluation.
+
 ## Run and evaluate
 
 Run the momentum trainer with one process. To use a particular GPU, select
@@ -82,6 +125,12 @@ checkpoints are identified as `legacy` when loaded. Loading trained weights
 does not reinitialize them, and checkpoint tensor shapes are unchanged.
 This corrects an initialization overwrite; momentum gains still require a
 matched comparison for each backbone and label budget.
+
+Set `adapter_initialization_seed` to initialize the head independently of
+random draws made by the backbone constructor. Use a matching head recipe
+and seed across comparison runs. The checkpoint and artifact summary record
+the seed that initialized the weights, including after a resume. The separate
+run seed controls the data sampler.
 
 ## Inspect behavior
 

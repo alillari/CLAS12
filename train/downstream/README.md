@@ -34,7 +34,8 @@ Its residual-update feature mode uses layer mixing.
 | --- | --- | --- |
 | Track finding | `eval/evaluate_track_finding.py` | `--pretrained-checkpoint` or the analysis YAML |
 | Point classification | `eval_point_classification.py` | `--pretrained_ckpt`, `--backbone` or the model YAML |
-| Track regression | `eval/evaluate_track_regression.py` | `--pretrained-checkpoint` or the analysis YAML |
+| Momentum regression | `eval/evaluate_track_regression.py` | `--pretrained-checkpoint` or the analysis YAML |
+| Vertex regression | `eval_track_regression.py` | `--pretrained_ckpt`, `--backbone` or the model YAML |
 
 The `eval_track_finding.py` and `eval_track_regression.py` compatibility CLIs also
 restore the attachment and accept `--pretrained_ckpt` or `--backbone`. When replaying

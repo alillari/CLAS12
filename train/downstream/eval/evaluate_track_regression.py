@@ -206,8 +206,9 @@ def load_analysis_config(args):
         config["pretrained_checkpoint"] = str(
             resolve_path(args.pretrained_checkpoint, config_path.parent)
         )
+        config.pop("pretrained_backbone", None)
         if args.use_pretrained_backbone is None:
-            config["use_pretrained_backbone"] = True
+            config.pop("use_pretrained_backbone", None)
     if args.max_samples is not None:
         config["max_samples"] = args.max_samples
     config["analysis_config"] = config_path
@@ -1986,11 +1987,8 @@ def main():
     from train.downstream.backbone_attachment import configure_attachment_for_evaluation, uses_frozen_backbone
 
     checkpoint = torch.load(config["checkpoint"], map_location="cpu", weights_only=False)
-    requested = config.get("use_pretrained_backbone")
-    if "backbone_options" not in checkpoint and requested is None:
-        requested = False  # Preserve the legacy analysis default.
     options = configure_attachment_for_evaluation(
-        params, checkpoint, enabled=requested,
+        params, checkpoint, enabled=config.get("use_pretrained_backbone"),
         checkpoint=(str(resolve_path(config["pretrained_checkpoint"], config["analysis_config"].parent))
                     if config.get("pretrained_checkpoint") else None),
         backbone=config.get("pretrained_backbone"), catalog=config.get("backbone_catalog"),

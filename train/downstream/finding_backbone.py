@@ -1,7 +1,7 @@
 """Track finder backbone options and compatibility with the conventional audit."""
 
 from train.downstream.backbone_attachment import (
-    apply_backbone_options, saved_backbone_options,
+    configure_attachment_for_evaluation, saved_backbone_options,
 )
 
 
@@ -38,11 +38,18 @@ def checkpoint_backbone_options(checkpoint):
             "init_recipe": "mamba3_native" if random else None, "matmul_precision": "high"}
 
 
-def apply_checkpoint_backbone_options(params, checkpoint):
-    """Use the saved forward configuration before building the backbone and head."""
-    saved = checkpoint_backbone_options(checkpoint)
-    apply_backbone_options(params, saved)
-    return saved
+def configure_finding_attachment_for_evaluation(params, checkpoint_data, **kwargs):
+    """Restore native, conventional-audit, or historical finder metadata."""
+    forward = dict(checkpoint_data.get("forward_config") or {})
+    options = checkpoint_backbone_options(checkpoint_data)
+    if options is not None:
+        forward["backbone_options"] = options
+    elif "use_pretrained_backbone" not in forward:
+        attributes = checkpoint_data.get("params", {})
+        old = {**attributes.get("params", {}), **attributes}
+        if "pretrained_ckpt" in old:
+            forward["use_pretrained_backbone"] = old["pretrained_ckpt"] is not None
+    return configure_attachment_for_evaluation(params, forward, **kwargs)
 
 
 def finding_head_state(checkpoint, *, inference):

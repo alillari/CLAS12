@@ -30,6 +30,17 @@ Reference-free random controls can be evaluated with the original architecture Y
 adapter checkpoint. Track regression retains its per-run padding and precision controls.
 Its residual-update feature mode uses layer mixing.
 
+| Task | Evaluation CLI | Reference override |
+| --- | --- | --- |
+| Track finding | `eval/evaluate_track_finding.py` | `--pretrained-checkpoint` or the analysis YAML |
+| Point classification | `eval_point_classification.py` | `--pretrained_ckpt`, `--backbone` or the model YAML |
+| Track regression | `eval/evaluate_track_regression.py` | `--pretrained-checkpoint` or the analysis YAML |
+
+The `eval_track_finding.py` and `eval_track_regression.py` compatibility CLIs also
+restore the attachment and accept `--pretrained_ckpt` or `--backbone`. When replaying
+a new checkpoint, omit the legacy `use_pretrained_backbone` field from the analysis
+YAML to let the checkpoint select the mode.
+
 The [complete worked example](../WORKED_EXAMPLE.md) uses one backbone for separate supervised
 finder and momentum fits. Momentum regression receives supplied track membership.
 

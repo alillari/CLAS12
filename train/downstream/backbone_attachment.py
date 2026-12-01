@@ -25,7 +25,8 @@ def apply_attachment_overrides(params, overrides):
             params[key] = value
 
 
-def configure_attachment(params, *, enabled=None, checkpoint=None, backbone=None, **kwargs):
+def configure_attachment(params, *, enabled=None, checkpoint=None, backbone=None,
+                         fallback_checkpoint=None, **kwargs):
     from fm4npp.pretrained import configure_pretrained_backbone
 
     source = getattr(params, "backbone_source", None)
@@ -40,6 +41,10 @@ def configure_attachment(params, *, enabled=None, checkpoint=None, backbone=None
     elif source == "random" and enabled is True:
         # A checkpoint may supply architecture/input settings. Its weights are unused.
         enabled = None
+    if (fallback_checkpoint and enabled is not False and source != "random"
+            and not any((checkpoint, backbone, getattr(params, "pretrained_ckpt", None),
+                         getattr(params, "pretrained_backbone", None)))):
+        checkpoint = fallback_checkpoint
     configure_pretrained_backbone(params, enabled=enabled, checkpoint=checkpoint, backbone=backbone, **kwargs)
     return backbone_options(params)
 
@@ -113,12 +118,18 @@ def apply_backbone_options(params, options):
 
 
 def configure_attachment_for_evaluation(params, checkpoint_data, *, enabled=None, **kwargs):
+    if enabled is not None and not isinstance(enabled, bool):
+        raise ValueError("use_pretrained_backbone must be a boolean")
     options = saved_backbone_options(checkpoint_data)
     apply_backbone_options(params, options)
-    if options is not None:
+    if options is None:
+        saved_mode = checkpoint_data.get("use_pretrained_backbone")
+        if enabled is None and isinstance(saved_mode, bool):
+            enabled = saved_mode
+    else:
         use_backbone = options["source"] != "adapter_only"
         if enabled is not None and enabled != use_backbone:
-            raise ValueError("Requested backbone mode differs from the adapter checkpoint")
+            raise ValueError("Requested backbone mode disagrees with the adapter checkpoint")
         # A random source needs no reference artifact.
         enabled = None if options["source"] == "random" else use_backbone
     return configure_attachment(params, enabled=enabled, **kwargs)

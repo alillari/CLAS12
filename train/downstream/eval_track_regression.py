@@ -8,10 +8,13 @@ import gc
 import torch
 
 # make sure the FM4NPP modules can be imported
-sys.path.append('../..')
+sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "../..")))
 
 
+from fm4npp.pretrained import add_backbone_arguments
 from fm4npp.utils import YParams
+from train.downstream.backbone_attachment import configure_attachment_for_evaluation, uses_frozen_backbone
+from train.downstream.legacy_backbone_paths import LEGACY_BACKBONE_PATHS
 from train.downstream.track_regression_trainer import DownstreamTrainer
 
 
@@ -27,7 +30,7 @@ def configure_evaluation_data(params, samples, batch_size, split=None):
         params['validation_split'] = split or getattr(params, 'test_split', 'test')
 
 
-def main():
+def main(argv=None):
     parser = argparse.ArgumentParser(
         description="Evaluation script for track-property regression downstream tasks"
     )
@@ -78,63 +81,35 @@ def main():
     parser.add_argument(
         "--usepretrain",
         action="store_true",
-        help="Use frozen pretrained backbone features rather than adapter-only inputs",
+        help="Require frozen backbone features",
     )
+    parser.add_argument("--no-pretrain", dest="usepretrain", action="store_false",
+                        help="Require AdapterOnly inputs")
+    parser.set_defaults(usepretrain=None)
+    add_backbone_arguments(parser)
     parser.add_argument(
         "--pretrained_ckpt",
         default=None,
         help="Optional pretrained backbone checkpoint",
     )
     parser.add_argument("--global_log_dir", default='globallogs', type=str, help="Global dir to store logging only")
-    args = parser.parse_args()
-
-    # Default mapping from config to checkpoint if not provided via --checkpoint
-    model2ckpt = {
-        'd9_m5_k5_p20': '/mldata/sli/sphenix_fm/pretrained_checkpoints/pretrained_models/pp_nerf_m5_k5.ckpt',
-        'd9_m1_k5_p20': '/mldata/sli/sphenix_fm/pretrained_checkpoints/pretrained_models/pp_nerf_m1_k5.ckpt',
-        'd9_m3_k5_p20': '/mldata/sli/sphenix_fm/pretrained_checkpoints/pretrained_models/pp_nerf_m3_k5.ckpt',
-        'd9_m4_k5_p20': '/mldata/sli/sphenix_fm/pretrained_checkpoints/pretrained_models/pp_nerf_m4_k5.ckpt',
-        'd9_m4_k5_p20': '/mldata/sli/sphenix_fm/pretrained_checkpoints/pretrained_models/pp_nerf_m4_k5.ckpt',
-        'd9_m5_k5_p20': '/mldata/sli/sphenix_fm/pretrained_checkpoints/pretrained_models/pp_nerf_m5_k5.ckpt',
-        'd9_m1_k30_p20':'/mldata/sli/sphenix_fm/pretrained_checkpoints/pretrained_models/pp_nerf_m1_k30.ckpt',
-        'd9_m3_k30_p20':'/mldata/sli/sphenix_fm/pretrained_checkpoints/pretrained_models/pp_nerf_m3_k30.ckpt',
-        'd9_m4_k30_p20':'/mldata/sli/sphenix_fm/pretrained_checkpoints/pretrained_models/pp_nerf_m4_k30.ckpt',
-        'd9_m5_k30_p20':'/mldata/sli/sphenix_fm/pretrained_checkpoints/pretrained_models/pp_nerf_m5_k30.ckpt',
-        'd9_m64_k5_p20': '/mldata/sli/sphenix_fm/pretrained_checkpoints/pretrained_models/m64_k5_debugged.ckpt',
-        'd9_m64_k30_p20': '/mldata/sli/sphenix_fm/pretrained_checkpoints/pretrained_models/m64_k30.ckpt',
-        'd9_m96_k5_p20': '/mldata/sli/sphenix_fm/pretrained_checkpoints/pretrained_models/m96_k5.ckpt',
-        'd9_m96_k30_p20': '/mldata/sli/sphenix_fm/pretrained_checkpoints/pretrained_models/m96_k30.ckpt',
-        'd9_m128_k5_p20': '/mldata/sli/sphenix_fm/pretrained_checkpoints/pretrained_models/m128_k5.ckpt',   
-        'd9_m128_k30_p20': '/mldata/sli/sphenix_fm/pretrained_checkpoints/pretrained_models/m128_k30.ckpt',
-        'd9_m192_k5_p20': '/mldata/sli/sphenix_fm/pretrained_checkpoints/pretrained_models/m192_k5.ckpt',
-        'd9_m192_k30_p20': '/mldata/sli/sphenix_fm/pretrained_checkpoints/pretrained_models/m192_k30.ckpt',
-        'ablate_reference': '/mldata/sli/sphenix_fm/pretrained_checkpoints/pretrained_models/ablate_reference.ckpt',
-        'ablate_pe_PROJ': '/mldata/sli/sphenix_fm/pretrained_checkpoints/pretrained_models/ablate_pe_PROJ.ckpt',
-        'ablate_pe_FF': '/mldata/sli/sphenix_fm/pretrained_checkpoints/pretrained_models/ablate_pe_FF.ckpt',
-        'ablate_pe_CPE': '/mldata/sli/sphenix_fm/pretrained_checkpoints/pretrained_models/ablate_pe_CPE.ckpt',
-        'ablate_order_RPE': '/mldata/sli/sphenix_fm/pretrained_checkpoints/pretrained_models/ablate_order_RPE.ckpt',
-        'ablate_order_REP': '/mldata/sli/sphenix_fm/pretrained_checkpoints/pretrained_models/ablate_order_REP.ckpt',
-        'ablate_order_PER': '/mldata/sli/sphenix_fm/pretrained_checkpoints/pretrained_models/ablate_order_PER.ckpt',
-        'ablate_embedconcat': '/mldata/sli/sphenix_fm/pretrained_checkpoints/pretrained_models/ablate_embedconcat.ckpt',
-        'ablate_lossreweight': '/mldata/sli/sphenix_fm/pretrained_checkpoints/pretrained_models/ablate_lossreweight.ckpt',
-        'ablate_space_filling_hilbert': '/mldata/sli/sphenix_fm/pretrained_checkpoints/pretrained_models/ablate_space_filling_hilbert.ckpt',
-        'ablate_space_filling_z': '/mldata/sli/sphenix_fm/pretrained_checkpoints/pretrained_models/ablate_space_filling_z.ckpt',
-        'ablate_novoxelize': '/mldata/sli/sphenix_fm/pretrained_checkpoints/pretrained_models/ablate_novoxelize.ckpt',
-    }
+    args = parser.parse_args(argv)
 
     # Prepare hyperparameters
     params = YParams(os.path.abspath(args.yaml_config), args.config)
     configure_evaluation_data(params, args.eventnumber, args.eval_batch_size, args.evaluation_split)
-    from train.downstream.backbone_attachment import configure_attachment_for_evaluation, uses_frozen_backbone
-
     checkpoint = torch.load(args.checkpoint, map_location="cpu", weights_only=False)
     reference = args.pretrained_ckpt
-    requested = True if args.usepretrain else None
-    if "backbone_options" not in checkpoint:
-        requested = args.usepretrain
-        if requested and reference is None:
-            reference = model2ckpt.get(args.config)
-    options = configure_attachment_for_evaluation(params, checkpoint, enabled=requested, checkpoint=reference)
+    if ("backbone_options" not in checkpoint and reference is None and args.backbone is None
+            and not getattr(params, "pretrained_ckpt", None)
+            and not getattr(params, "pretrained_backbone", None)
+            and (args.usepretrain is True or
+                 (args.usepretrain is None and checkpoint.get("use_pretrained_backbone") is True))):
+        reference = LEGACY_BACKBONE_PATHS.get(args.config)
+    options = configure_attachment_for_evaluation(
+        params, checkpoint, enabled=args.usepretrain, checkpoint=reference,
+        backbone=args.backbone, catalog=args.backbone_catalog, root=args.backbone_root,
+    )
     del checkpoint
     params.log_file_name = f"{args.config}_eval_{params.task}_d{params.limit_size}_{args.run_num}.log"
     params.num_embedder_layers = 0
@@ -151,13 +126,15 @@ def main():
         configured_loss = None
     params["regression_loss"] = resolve_regression_loss(params.task, configured_loss)
     trainer = DownstreamTrainer(params, args)
-    trainer.launch()
-    trainer.inference(
-        checkpoint_path=args.checkpoint,
-        pretrain=uses_frozen_backbone(params, options),
-        logfile=logfile
-    )
-    trainer.cleanup()
+    try:
+        trainer.launch()
+        trainer.inference(
+            checkpoint_path=args.checkpoint,
+            pretrain=uses_frozen_backbone(params, options),
+            logfile=logfile,
+        )
+    finally:
+        trainer.cleanup()
 
     # Free GPU memory
     torch.cuda.empty_cache()

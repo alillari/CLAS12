@@ -8,10 +8,12 @@ import gc
 import torch
 
 # make sure the FM4NPP modules can be imported
-sys.path.append('../..')
+sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "../..")))
 
 
+from fm4npp.pretrained import add_backbone_arguments
 from fm4npp.utils import YParams
+from train.downstream.backbone_attachment import configure_attachment_for_evaluation, uses_frozen_backbone
 from train.downstream.track_regression_trainer import DownstreamTrainer
 
 
@@ -27,7 +29,7 @@ def configure_evaluation_data(params, samples, batch_size, split=None):
         params['validation_split'] = split or getattr(params, 'test_split', 'test')
 
 
-def main():
+def main(argv=None):
     parser = argparse.ArgumentParser(
         description="Evaluation script for track-property regression downstream tasks"
     )
@@ -78,17 +80,21 @@ def main():
     parser.add_argument(
         "--usepretrain",
         action="store_true",
-        help="Use frozen pretrained backbone features rather than adapter-only inputs",
+        help="Require frozen backbone features",
     )
+    parser.add_argument("--no-pretrain", dest="usepretrain", action="store_false",
+                        help="Require AdapterOnly inputs")
+    parser.set_defaults(usepretrain=None)
+    add_backbone_arguments(parser)
     parser.add_argument(
         "--pretrained_ckpt",
         default=None,
         help="Optional pretrained backbone checkpoint",
     )
     parser.add_argument("--global_log_dir", default='globallogs', type=str, help="Global dir to store logging only")
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
 
-    # Default mapping from config to checkpoint if not provided via --checkpoint
+    # Site-local fallback for historical runs.
     model2ckpt = {
         'd9_m5_k5_p20': '/mldata/sli/sphenix_fm/pretrained_checkpoints/pretrained_models/pp_nerf_m5_k5.ckpt',
         'd9_m1_k5_p20': '/mldata/sli/sphenix_fm/pretrained_checkpoints/pretrained_models/pp_nerf_m1_k5.ckpt',
@@ -125,16 +131,18 @@ def main():
     # Prepare hyperparameters
     params = YParams(os.path.abspath(args.yaml_config), args.config)
     configure_evaluation_data(params, args.eventnumber, args.eval_batch_size, args.evaluation_split)
-    from train.downstream.backbone_attachment import configure_attachment_for_evaluation, uses_frozen_backbone
-
     checkpoint = torch.load(args.checkpoint, map_location="cpu", weights_only=False)
     reference = args.pretrained_ckpt
-    requested = True if args.usepretrain else None
-    if "backbone_options" not in checkpoint:
-        requested = args.usepretrain
-        if requested and reference is None:
-            reference = model2ckpt.get(args.config)
-    options = configure_attachment_for_evaluation(params, checkpoint, enabled=requested, checkpoint=reference)
+    if ("backbone_options" not in checkpoint and reference is None and args.backbone is None
+            and not getattr(params, "pretrained_ckpt", None)
+            and not getattr(params, "pretrained_backbone", None)
+            and (args.usepretrain is True or
+                 (args.usepretrain is None and checkpoint.get("use_pretrained_backbone") is True))):
+        reference = model2ckpt.get(args.config)
+    options = configure_attachment_for_evaluation(
+        params, checkpoint, enabled=args.usepretrain, checkpoint=reference,
+        backbone=args.backbone, catalog=args.backbone_catalog, root=args.backbone_root,
+    )
     del checkpoint
     params.log_file_name = f"{args.config}_eval_{params.task}_d{params.limit_size}_{args.run_num}.log"
     params.num_embedder_layers = 0
@@ -151,13 +159,15 @@ def main():
         configured_loss = None
     params["regression_loss"] = resolve_regression_loss(params.task, configured_loss)
     trainer = DownstreamTrainer(params, args)
-    trainer.launch()
-    trainer.inference(
-        checkpoint_path=args.checkpoint,
-        pretrain=uses_frozen_backbone(params, options),
-        logfile=logfile
-    )
-    trainer.cleanup()
+    try:
+        trainer.launch()
+        trainer.inference(
+            checkpoint_path=args.checkpoint,
+            pretrain=uses_frozen_backbone(params, options),
+            logfile=logfile,
+        )
+    finally:
+        trainer.cleanup()
 
     # Free GPU memory
     torch.cuda.empty_cache()

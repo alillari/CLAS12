@@ -113,12 +113,18 @@ def apply_backbone_options(params, options):
 
 
 def configure_attachment_for_evaluation(params, checkpoint_data, *, enabled=None, **kwargs):
+    if enabled is not None and not isinstance(enabled, bool):
+        raise ValueError("use_pretrained_backbone must be a boolean")
     options = saved_backbone_options(checkpoint_data)
     apply_backbone_options(params, options)
-    if options is not None:
+    if options is None:
+        saved_mode = checkpoint_data.get("use_pretrained_backbone")
+        if enabled is None and isinstance(saved_mode, bool):
+            enabled = saved_mode
+    else:
         use_backbone = options["source"] != "adapter_only"
         if enabled is not None and enabled != use_backbone:
-            raise ValueError("Requested backbone mode differs from the adapter checkpoint")
+            raise ValueError("Requested backbone mode disagrees with the adapter checkpoint")
         # A random source needs no reference artifact.
         enabled = None if options["source"] == "random" else use_backbone
     return configure_attachment(params, enabled=enabled, **kwargs)

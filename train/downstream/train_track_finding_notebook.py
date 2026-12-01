@@ -14,7 +14,6 @@ import torch
 # Setup paths
 sys.path.append('../..')
 from fm4npp.utils import YParams
-from train.downstream.backbone_attachment import configure_attachment, uses_frozen_backbone
 from track_finding_trainer import DownstreamTrainer
 
 # ============================================================================
@@ -28,7 +27,7 @@ MODEL = 'longformer'
 NUM_EVENTS = 5000      # Reduced for quick testing
 BATCH_SIZE = 16        # Smaller batch for single GPU
 MAX_EPOCHS = 20        # Fewer epochs for testing
-USE_PRETRAIN = None    # Follow the YAML, with the historical checkpoint as a fallback
+USE_PRETRAIN = True    # Set False to train from scratch
 RUN_ID = 'notebook_test1'
 
 # Paths (adjust if needed)
@@ -82,6 +81,9 @@ def setup_training():
     print(f"Training events: {NUM_EVENTS}")
     print(f"Batch size: {BATCH_SIZE}")
     print(f"Max epochs: {MAX_EPOCHS}")
+    print(f"Pretrained: {'Yes' if USE_PRETRAIN else 'No (train from scratch)'}")
+    if USE_PRETRAIN:
+        print(f"Checkpoint: {model_cfg['checkpoint']}")
     print(f"Output dir: {OUTPUT_DIR}")
     print(f"Run ID: {RUN_ID}")
     print("="*80)
@@ -113,14 +115,13 @@ def create_params(model_cfg):
     params.mambaversion = model_cfg['mambaversion']
     params.log_to_screen = True  # Show logs in notebook
 
-    options = configure_attachment(params, enabled=USE_PRETRAIN, fallback_checkpoint=model_cfg["checkpoint"])
-    print(f"Backbone source: {options['source']}")
-    if params.pretrained_ckpt:
-        print(f"Reference checkpoint: {params.pretrained_ckpt}")
+    # Set checkpoint
+    if USE_PRETRAIN:
+        params.pretrained_ckpt = model_cfg['checkpoint']
 
     # Log file name
     base_name = f"{MODEL}_5m_downstream_{NUM_EVENTS}events_{RUN_ID}"
-    if uses_frozen_backbone(params, options):
+    if USE_PRETRAIN:
         params.log_file_name = base_name + ".log"
     else:
         params.log_file_name = base_name + "_nopretrain.log"
@@ -187,7 +188,7 @@ def train_model():
         print()
 
         trainer.train(
-            pretrain=uses_frozen_backbone(params, trainer.backbone_options),
+            pretrain=USE_PRETRAIN,
             train_from_checkpoint=False,
             checkpoint_path=None
         )

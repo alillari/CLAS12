@@ -25,8 +25,7 @@ def apply_attachment_overrides(params, overrides):
             params[key] = value
 
 
-def configure_attachment(params, *, enabled=None, checkpoint=None, backbone=None,
-                         fallback_checkpoint=None, **kwargs):
+def configure_attachment(params, *, enabled=None, checkpoint=None, backbone=None, **kwargs):
     from fm4npp.pretrained import configure_pretrained_backbone
 
     source = getattr(params, "backbone_source", None)
@@ -41,10 +40,6 @@ def configure_attachment(params, *, enabled=None, checkpoint=None, backbone=None
     elif source == "random" and enabled is True:
         # A checkpoint may supply architecture/input settings. Its weights are unused.
         enabled = None
-    if (fallback_checkpoint and enabled is not False and source != "random"
-            and not any((checkpoint, backbone, getattr(params, "pretrained_ckpt", None),
-                         getattr(params, "pretrained_backbone", None)))):
-        checkpoint = fallback_checkpoint
     configure_pretrained_backbone(params, enabled=enabled, checkpoint=checkpoint, backbone=backbone, **kwargs)
     return backbone_options(params)
 

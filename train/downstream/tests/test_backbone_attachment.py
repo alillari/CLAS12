@@ -16,7 +16,7 @@ from train.downstream.backbone_attachment import (
     attachment_metadata, build_random_control, configure_attachment, configure_attachment_for_evaluation,
     read_backbone_features, validate_attachment_metadata,
 )
-from train.downstream import eval_point_classification, eval_track_finding, eval_track_regression
+from train.downstream import eval_point_classification, eval_track_regression
 from train.downstream.point_classification_trainer import DownstreamTrainer as Classifier
 from train.downstream.track_regression_trainer import DownstreamTrainer as Regressor, build_regression_head
 
@@ -72,27 +72,6 @@ class AttachmentTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "backbone_reference_sha256"):
                 validate_attachment_metadata({**checkpoint, "backbone_reference_sha256": "wrong"}, trainer)
 
-    def test_interactive_checkpoint_fallback_respects_an_explicit_source_or_path(self):
-        with TemporaryDirectory() as directory:
-            root = Path(directory)
-            reference = root / "reference.tar"
-            torch.save({"model_state": build_backbone(self.params(root)).state_dict()}, reference)
-            fallback = root / "historical.tar"
-            fallback.write_bytes(reference.read_bytes())
-
-            params = self.params(root)
-            self.assertEqual(configure_attachment(params, fallback_checkpoint=fallback)["source"], "checkpoint")
-            self.assertEqual(params.pretrained_ckpt, str(fallback))
-            params = self.params(root, pretrained_ckpt=str(reference))
-            configure_attachment(params, fallback_checkpoint=fallback)
-            self.assertEqual(params.pretrained_ckpt, str(reference))
-            for source, extras in (("adapter_only", {}), ("random", {"backbone_init_seed": 7})):
-                with self.subTest(source=source):
-                    params = self.params(root, backbone_source=source, **extras)
-                    options = configure_attachment(params, fallback_checkpoint=fallback)
-                    self.assertEqual(options["source"], source)
-                    self.assertIsNone(params.pretrained_ckpt)
-
     def test_evaluation_uses_yaml_reference_for_pid_and_noise_relocation(self):
         with TemporaryDirectory() as directory:
             root = Path(directory)
@@ -124,7 +103,7 @@ class AttachmentTests(unittest.TestCase):
                     else:
                         export.assert_called_once()
 
-    def test_compatibility_evaluators_restore_reference_free_random_source(self):
+    def test_regression_evaluator_restores_reference_free_random_source(self):
         with TemporaryDirectory() as directory:
             root = Path(directory)
             options = configure_attachment(self.params(
@@ -132,25 +111,19 @@ class AttachmentTests(unittest.TestCase):
             ))
             # Evaluate from a recipe that specifies only architecture.
             self.params(root, task="mom")
-            for module, metadata in (
-                (eval_track_finding, {"forward_config": {"backbone_options": options}}),
-                (eval_track_regression, {"backbone_options": options}),
-            ):
-                with self.subTest(module=module.__name__):
-                    checkpoint = root / "explicit-head.pt"
-                    torch.save(metadata, checkpoint)
-                    argv = ["--yaml_config", str(root / "model.yaml"), "--config", "fixture",
-                            "--root_dir", str(root), "--checkpoint", str(checkpoint)]
-                    with patch.object(module, "DownstreamTrainer") as trainer:
-                        module.main(argv)
-                        with self.assertRaisesRegex(ValueError, "mode disagrees"):
-                            module.main([*argv, "--no-pretrain"])
-                    params = trainer.call_args.args[0]
-                    self.assertEqual((params.backbone_init_seed, params.backbone_readout), (7, "final_normalized"))
-                    self.assertIsNone(params.pretrained_ckpt)
-                    self.assertEqual(trainer.return_value.inference.call_args.kwargs["checkpoint_path"],
-                                     str(checkpoint))
-                    self.assertTrue(trainer.return_value.inference.call_args.kwargs["pretrain"])
+            checkpoint = root / "head.pt"
+            torch.save({"backbone_options": options}, checkpoint)
+            argv = ["--yaml_config", str(root / "model.yaml"), "--config", "fixture",
+                    "--root_dir", str(root), "--checkpoint", str(checkpoint)]
+            with patch.object(eval_track_regression, "DownstreamTrainer") as trainer:
+                eval_track_regression.main(argv)
+                with self.assertRaisesRegex(ValueError, "mode disagrees"):
+                    eval_track_regression.main([*argv, "--no-pretrain"])
+            params = trainer.call_args.args[0]
+            self.assertEqual((params.backbone_init_seed, params.backbone_readout), (7, "final_normalized"))
+            self.assertIsNone(params.pretrained_ckpt)
+            self.assertEqual(trainer.return_value.inference.call_args.kwargs["checkpoint_path"], str(checkpoint))
+            self.assertTrue(trainer.return_value.inference.call_args.kwargs["pretrain"])
 
     def test_classifier_and_regressor_update_and_replay_both_readouts(self):
         with TemporaryDirectory() as directory:

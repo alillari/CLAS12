@@ -32,11 +32,8 @@ PROJECT_ROOT = os.path.abspath(os.path.join(SCRIPT_DIR, '../..'))
 # ensure fm4npp modules can be found
 sys.path.insert(0, PROJECT_ROOT)
 
-from fm4npp.pretrained import add_backbone_arguments
+from train.downstream.backbone_attachment import uses_frozen_backbone
 from fm4npp.utils import YParams
-from train.downstream.backbone_attachment import (
-    add_attachment_arguments, apply_attachment_overrides, configure_attachment, uses_frozen_backbone,
-)
 from point_classification_trainer import DownstreamTrainer
 
 def main():
@@ -78,13 +75,10 @@ def main():
 
     # Model options
     parser.add_argument("--usepretrain", dest="usepretrain", action="store_true",
-                       help="Require a frozen backbone")
+                       help="Use pretrained model (default)")
     parser.add_argument("--no-pretrain", dest="usepretrain", action="store_false",
                        help="Disable pretrained model")
-    parser.set_defaults(usepretrain=None)
-    parser.add_argument("--pretrained_ckpt", help="Path to a reference backbone checkpoint")
-    add_backbone_arguments(parser)
-    add_attachment_arguments(parser)
+    parser.set_defaults(usepretrain=True)
 
     # Debug options
     parser.add_argument("--debug", action="store_true",
@@ -151,6 +145,9 @@ def main():
     print(f"Training events: {args.events}")
     print(f"Batch size: {args.batch_size}")
     print(f"Max training steps: {args.epochs}")
+    print(f"Pretrained: {'Yes' if args.usepretrain else 'No (train from scratch)'}")
+    if args.usepretrain:
+        print(f"Checkpoint: {model_cfg['checkpoint']}")
     print(f"Output dir: {args.root_dir}")
     print(f"Run ID: {args.run_num}")
     print("="*80)
@@ -171,20 +168,13 @@ def main():
     params.num_output_classes = task_cfg['num_classes']
     params.task = 'pid' if args.task == 'pid' else 'nid'
 
-    apply_attachment_overrides(params, args)
-    options = configure_attachment(
-        params, enabled=args.usepretrain, checkpoint=args.pretrained_ckpt, backbone=args.backbone,
-        catalog=args.backbone_catalog, root=args.backbone_root, fallback_checkpoint=model_cfg["checkpoint"],
-    )
-    frozen = uses_frozen_backbone(params, options)
-
-    print(f"Backbone source: {options['source']}")
-    if params.pretrained_ckpt:
-        print(f"Reference checkpoint: {params.pretrained_ckpt}")
+    # Set checkpoint path
+    if args.usepretrain:
+        params.pretrained_ckpt = model_cfg['checkpoint']
 
     # Log file name
     base_name = f"{args.model}_5m_{args.task}_{args.events}events_{args.run_num}"
-    if frozen:
+    if args.usepretrain:
         params.log_file_name = base_name + ".log"
     else:
         params.log_file_name = base_name + "_nopretrain.log"
@@ -226,7 +216,7 @@ def main():
         print("Starting training loop...")
         checkpoint_path = None
         trainer.train(
-            pretrain=frozen,
+            pretrain=uses_frozen_backbone(params, trainer.backbone_options),
             train_from_checkpoint=False,
             checkpoint_path=checkpoint_path
         )

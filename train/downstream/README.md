@@ -37,10 +37,9 @@ Its residual-update feature mode uses layer mixing.
 | Momentum regression | `eval/evaluate_track_regression.py` | `--pretrained-checkpoint` or the analysis YAML |
 | Vertex regression | `eval_track_regression.py` | `--pretrained_ckpt`, `--backbone` or the model YAML |
 
-The `eval_track_finding.py` and `eval_track_regression.py` compatibility CLIs also
-restore the attachment and accept `--pretrained_ckpt` or `--backbone`. When replaying
-a new checkpoint, omit the legacy `use_pretrained_backbone` field from the analysis
-YAML to let the checkpoint select the mode.
+For momentum, `eval_momentum_regression.py` also delegates to `eval_track_regression.py`.
+When replaying a new checkpoint, omit the legacy `use_pretrained_backbone` field
+from the analysis YAML to let the checkpoint select the mode.
 
 The [complete worked example](../WORKED_EXAMPLE.md) uses one backbone for separate supervised
 finder and momentum fits. Momentum regression receives supplied track membership.

@@ -53,17 +53,35 @@ class PretrainingIntegrationTest(unittest.TestCase):
             trainer.save_checkpoint(trainer.checkpoint_path)
             saved = torch.load(trainer.checkpoint_path, map_location="cpu", weights_only=False)
             self.assertEqual(saved["hilbert_angular_grid"], "unit_v2")
+            self.assertEqual(saved["backbone_config"]["coord_system"], "eta")
             self.assertEqual(saved["backbone_config"]["backbone_version"], "transformer")
             resolved = resolve_backbone({"checkpoint": trainer.checkpoint_path})
             build_backbone(resolved["config"]).load_state_dict(saved["model_state"], strict=True)
             make_trainer(root, "transformer")
             with self.assertRaisesRegex(ValueError, "Checkpoint Hilbert grid"):
                 make_trainer(root, "transformer", hilbert_angular_grid="legacy_v1")
+            del saved["backbone_config"]["coord_system"]
+            torch.save(saved, trainer.checkpoint_path)
+            make_trainer(root, "transformer")
+            with self.assertRaisesRegex(ValueError, "coordinate system"):
+                make_trainer(root, "transformer", coord_system="theta")
             del saved["hilbert_angular_grid"]
             torch.save(saved, trainer.checkpoint_path)
             with self.assertRaisesRegex(ValueError, "Unmarked historical checkpoints"):
                 make_trainer(root, "transformer")
             make_trainer(root, "transformer", hilbert_angular_grid="legacy_v1")
+
+    def test_theta_checkpoint_requires_matching_coordinates_to_resume(self):
+        with tempfile.TemporaryDirectory() as root:
+            trainer = make_trainer(root, "transformer", coord_system="theta")
+            trainer.save_checkpoint(trainer.checkpoint_path)
+            selection = {"checkpoint": trainer.checkpoint_path}
+            self.assertEqual(resolve_backbone(selection)["config"]["coord_system"], "theta")
+            make_trainer(root, "transformer", coord_system="theta")
+            with self.assertRaisesRegex(ValueError, "coordinate system"):
+                make_trainer(root, "transformer")
+            with self.assertRaisesRegex(ValueError, "Conflicting backbone settings"):
+                resolve_backbone({**selection, "config": {"coord_system": "eta"}})
 
     def test_short_cli_uses_the_hdf5_recipe(self):
         with patch("sys.argv", ["train.pretrain", "--data-root", "/sample/skim"]), \

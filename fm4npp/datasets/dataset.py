@@ -326,7 +326,7 @@ class TPCBatchDataset(Dataset):
       - input_layout='eetaphr': features are already [E, eta, phi, r]
 
     Returned point tensor layout after preprocessing:
-      - CLAS12/default input_layout='xyz' -> [eta, phi, r]
+      - CLAS12/default input_layout='xyz' -> [eta or theta, phi, r]
       - TPC input_layout='exyz' -> [E, eta, phi, r]
 
     The downstream-specific return modes are preserved:
@@ -374,8 +374,13 @@ class TPCBatchDataset(Dataset):
                  hilbert_angular_grid=DEFAULT_HILBERT_GRID,
                  reader_type='ragged_mmap',
                  compute_neighbors=True,
-                 apply_primary_track_cut=False):
+                 apply_primary_track_cut=False,
+                 coord_system='eta'):
 
+        self.coord_system = coord_system
+        angular_limits = cvt_angular_limits(coord_system)
+        if coord_system == 'theta' and (input_layout.lower() != 'xyz' or get_cart):
+            raise ValueError("CVT theta coordinates require xyz inputs converted to polar coordinates")
         self.data_root = data_root
         self.split = split
         if reader_type not in {'ragged_mmap', 'hdf5'}:
@@ -460,12 +465,12 @@ class TPCBatchDataset(Dataset):
 
         # Original TPC normalization constants; CLAS12/CVT constants for position-only data.
         if self.is_position_only:
-            self.eta_lim = {'min': -2.5, 'max': 1.5}
+            self.angular_lim = angular_limits
             self.phi_lim = {'min': -torch.pi, 'max': torch.pi}
             self.r_lim = {'min': 6.0, 'max': 23.0}
             self.E_mean, self.E_std = None, None
         else:
-            self.eta_lim = {'min': -2, 'max': 2}
+            self.angular_lim = {'min': -2, 'max': 2}
             self.phi_lim = {'min': -torch.pi, 'max': torch.pi}
             self.r_lim = {'min': 31.371997833251953, 'max': 75.38493347167969}
             self.E_mean, self.E_std = 253.0982, 268.7093
@@ -535,14 +540,14 @@ class TPCBatchDataset(Dataset):
     def apply_norm(self, features):
         fnorm = features.clone()
         if self.is_position_only:
-            # [eta, phi, r]
-            fnorm[..., 0] = self.minmax_normalize(fnorm[..., 0], self.eta_lim['max'], self.eta_lim['min'])
+            # [eta or theta, phi, r]
+            fnorm[..., 0] = self.minmax_normalize(fnorm[..., 0], self.angular_lim['max'], self.angular_lim['min'])
             fnorm[..., 1] = self.minmax_normalize(fnorm[..., 1], self.phi_lim['max'], self.phi_lim['min'])
             fnorm[..., 2] = self.minmax_normalize(fnorm[..., 2], self.r_lim['max'], self.r_lim['min'])
         else:
             # [E, eta, phi, r]
             fnorm[..., 0] = self.znormalize(fnorm[..., 0], self.E_mean, self.E_std)
-            fnorm[..., 1] = self.minmax_normalize(fnorm[..., 1], self.eta_lim['max'], self.eta_lim['min'])
+            fnorm[..., 1] = self.minmax_normalize(fnorm[..., 1], self.angular_lim['max'], self.angular_lim['min'])
             fnorm[..., 2] = self.minmax_normalize(fnorm[..., 2], self.phi_lim['max'], self.phi_lim['min'])
             fnorm[..., 3] = self.minmax_normalize(fnorm[..., 3], self.r_lim['max'], self.r_lim['min'])
         return fnorm
@@ -550,12 +555,12 @@ class TPCBatchDataset(Dataset):
     def apply_unnorm(self, features):
         fnorm = features.clone()
         if self.is_position_only:
-            fnorm[..., 0] = self.minmax_unnormalize(fnorm[..., 0], self.eta_lim['max'], self.eta_lim['min'])
+            fnorm[..., 0] = self.minmax_unnormalize(fnorm[..., 0], self.angular_lim['max'], self.angular_lim['min'])
             fnorm[..., 1] = self.minmax_unnormalize(fnorm[..., 1], self.phi_lim['max'], self.phi_lim['min'])
             fnorm[..., 2] = self.minmax_unnormalize(fnorm[..., 2], self.r_lim['max'], self.r_lim['min'])
         else:
             fnorm[..., 0] = self.z_unnormalize(fnorm[..., 0], self.E_mean, self.E_std)
-            fnorm[..., 1] = self.minmax_unnormalize(fnorm[..., 1], self.eta_lim['max'], self.eta_lim['min'])
+            fnorm[..., 1] = self.minmax_unnormalize(fnorm[..., 1], self.angular_lim['max'], self.angular_lim['min'])
             fnorm[..., 2] = self.minmax_unnormalize(fnorm[..., 2], self.phi_lim['max'], self.phi_lim['min'])
             fnorm[..., 3] = self.minmax_unnormalize(fnorm[..., 3], self.r_lim['max'], self.r_lim['min'])
         return fnorm
@@ -671,7 +676,7 @@ class TPCBatchDataset(Dataset):
         if self.get_cart:
             return features
         if self.input_layout == 'xyz':
-            return cartesian_to_polar_batched(features)             # -> [eta, phi, r]
+            return cartesian_to_detector_batched(features, self.coord_system)
         if self.input_layout == 'exyz':
             polar_coord = cartesian_to_polar_batched(features[..., 1:])
             return torch.cat([features[..., 0:1], polar_coord], dim=-1)  # -> [E, eta, phi, r]
@@ -689,7 +694,7 @@ class TPCBatchDataset(Dataset):
             return torch.arange(N, device=device)
 
         if self.is_position_only:
-            # norm_features: [eta, phi, r]
+            # norm_features: [eta or theta, phi, r]
             if self.serialization == 'clas12_band_hilbert' and clas12_band_hilbert_order is not None:
                 nf = norm_features.squeeze(0)
                 return clas12_band_hilbert_order(
@@ -740,7 +745,7 @@ class TPCBatchDataset(Dataset):
         norm_target = target[:, r_sort_1d]
         norm_reg_target = reg_target[:, r_sort_1d]
 
-        # For CLAS12 position-only data, norm_features already has exactly 3 columns [eta,phi,r].
+        # CLAS12 position-only inputs have three columns [eta or theta, phi, r].
         # For original TPC data, drop E and use only [eta,phi,r] for k-NNN targets.
         knn_input = norm_features if self.is_position_only else norm_features[..., 1:]
         if self.return_knn_target:
@@ -1291,6 +1296,7 @@ def get_data_loader(params, distributed):
                                     input_layout=getattr(params, 'input_layout', 'xyz'),
                                     serialization=getattr(params, 'serialization', 'clas12_band_hilbert'),
                                     clas12_band_config=getattr(params, 'clas12_band_config', 'calibrated12'),
+                                    coord_system=getattr(params, 'coord_system', 'eta'),
                                     hilbert_angular_grid=getattr(params, 'hilbert_angular_grid', DEFAULT_HILBERT_GRID),
                                     low_thr=getattr(params, 'low_thr', 1),
                                     high_thr=getattr(params, 'high_thr', 100),
@@ -1329,6 +1335,7 @@ def get_data_loader(params, distributed):
                                    input_layout=getattr(params, 'input_layout', 'xyz'),
                                    serialization=getattr(params, 'serialization', 'clas12_band_hilbert'),
                                    clas12_band_config=getattr(params, 'clas12_band_config', 'calibrated12'),
+                                   coord_system=getattr(params, 'coord_system', 'eta'),
                                    hilbert_angular_grid=getattr(params, 'hilbert_angular_grid', DEFAULT_HILBERT_GRID),
                                    low_thr=getattr(params, 'low_thr', 1),
                                    high_thr=getattr(params, 'high_thr', 100),
@@ -1425,6 +1432,7 @@ def get_val_loader(params, distributed):
                                    input_layout=getattr(params, 'input_layout', 'xyz'),
                                    serialization=getattr(params, 'serialization', 'clas12_band_hilbert'),
                                    clas12_band_config=getattr(params, 'clas12_band_config', 'calibrated12'),
+                                   coord_system=getattr(params, 'coord_system', 'eta'),
                                    hilbert_angular_grid=getattr(params, 'hilbert_angular_grid', DEFAULT_HILBERT_GRID),
                                    low_thr=getattr(params, 'low_thr', 1),
                                    high_thr=getattr(params, 'high_thr', 100),

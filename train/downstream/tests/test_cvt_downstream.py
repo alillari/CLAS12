@@ -3,6 +3,7 @@ import pickle
 import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 
 import numpy as np
 import torch
@@ -10,8 +11,11 @@ from mmap_ninja import RaggedMmap
 from torch.utils.data import DataLoader
 
 from fm4npp.datasets.cvt_downstream import CVTDownstreamSource, downstream_split
-from fm4npp.datasets.dataset import TPCBatchDataset, EventSegmentTPCBatchDataset, MyCollator
-from train.pretrain.tests.test_cvt_hdf5 import publish_fixture
+from fm4npp.datasets.dataset import (
+    TPCBatchDataset, EventSegmentTPCBatchDataset, MyCollator, get_data_loader, get_val_loader,
+)
+from fm4npp.datasets.dataset_pretrain import get_data_loader as get_pretraining_loaders
+from train.pretrain.tests.test_cvt_hdf5 import loaders_params, publish_fixture
 
 
 def event(ordinal=0, clones=False):
@@ -58,6 +62,42 @@ class DownstreamHDF5Test(unittest.TestCase):
 
     def tearDown(self):
         self.tmp.cleanup()
+
+    def test_theta_tokens_match_between_pretraining_and_downstream_loaders(self):
+        pretraining = loaders_params(self.root)
+        pretraining.coord_system = "theta"
+        train, _, validation, _ = get_pretraining_loaders(pretraining, False)
+
+        params = SimpleNamespace(**pretraining.params)
+        params.coord_system = "theta"
+        params.data_root = params.data_root_test = self.root
+        params.local_batch_size = params.local_valid_batch_size = 1
+        params.num_data_workers = 0
+        params.adapter_sample_mode = "event"
+        params.return_dict = True
+        downstream_train, _, downstream_validation, _ = get_data_loader(params, False)
+        points, labels, _ = train.dataset[0]
+        for actual in (validation.dataset[0][0], downstream_train.dataset[0]["points"],
+                       downstream_validation.dataset[0]["points"], get_val_loader(params, False).dataset[0]["points"]):
+            torch.testing.assert_close(actual, points, rtol=0, atol=0)
+
+        # The fixture has unique radii. Compare in radius order independently of serialization.
+        theta = np.degrees(np.arctan2(np.arange(8) + 7., np.arange(8)))
+        expected = torch.tensor((theta - 32.8) / (167.0 - 32.8), dtype=points.dtype)
+        torch.testing.assert_close(points[points[:, 2].argsort(), 0], expected)
+        self.assertEqual(labels.shape, (8,))
+
+        params.adapter_sample_mode = "event_segment"
+        params.segment_min_clusters = 2
+        segments = get_val_loader(params, False).dataset
+        segment = segments[0]["points"]
+        expected_segment = points[labels == segments.idxlist[0][1]]
+        torch.testing.assert_close(segment, expected_segment, rtol=0, atol=0)
+
+    def test_theta_requires_cartesian_cvt_source(self):
+        for options in (dict(input_layout="etaphr"), dict(get_cart=True)):
+            with self.subTest(options=options), self.assertRaisesRegex(ValueError, "require xyz inputs"):
+                TPCBatchDataset(self.root, coord_system="theta", **options)
 
     def test_explicit_joins_and_binary_policy(self):
         source = CVTDownstreamSource(self.root, "train")

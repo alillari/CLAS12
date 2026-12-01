@@ -27,7 +27,7 @@ torch.manual_seed(42)
 
 def knn_later_indices_batch(A, k, r_col=2):
     """
-    A: Tensor (B, N, 3) = (batch, points, [eta, phi, r]). r is column r_col (=2),
+    A: Tensor (B, N, 3) = (batch, points, [eta or theta, phi, r]). r is column r_col (=2),
        in NORMALIZED units matching apply_norm's r_lim.
     k: number of prediction slots per point.
 
@@ -129,9 +129,12 @@ class TPCBatchDataset(Dataset):
                  space_filling_curve = 'z',
                  band_classification = False,
                  bin_dir = '',
-                 hilbert_angular_grid = DEFAULT_HILBERT_GRID):
+                 hilbert_angular_grid = DEFAULT_HILBERT_GRID,
+                 coord_system = 'eta'):
         
         self.hilbert_angular_grid = validate_hilbert_grid(hilbert_angular_grid)
+        self.coord_system = coord_system
+        self.angular_lim = cvt_angular_limits(coord_system)
         self.band_classification = band_classification
         self.hdf5 = None
         if reader_type == 'hdf5':
@@ -169,7 +172,6 @@ class TPCBatchDataset(Dataset):
         self.space_filling_curve = space_filling_curve
         
         # for normalization (CLAS12 values — see CLAS12_CHANGES.md)
-        self.eta_lim = {'min':-2.5, 'max':1.5}
         self.phi_lim = {'min':-torch.pi, 'max':torch.pi}
         self.r_lim = {'min': 6.0, 'max': 23.0}
         # NOTE (CLAS12): E_mean/E_std deleted — no energy channel.
@@ -223,17 +225,17 @@ class TPCBatchDataset(Dataset):
         return arr * (max_ - min_) + min_       
     
     def apply_norm(self, features):
-        # CLAS12: 3 columns [eta, phi, r], no energy.
+        # CLAS12: 3 columns [eta or theta, phi, r], no energy.
         fnorm = features.clone()
-        fnorm[..., 0] = self.minmax_normalize(fnorm[..., 0], self.eta_lim['max'], self.eta_lim['min'])
+        fnorm[..., 0] = self.minmax_normalize(fnorm[..., 0], self.angular_lim['max'], self.angular_lim['min'])
         fnorm[..., 1] = self.minmax_normalize(fnorm[..., 1], self.phi_lim['max'], self.phi_lim['min'])
         fnorm[..., 2] = self.minmax_normalize(fnorm[..., 2], self.r_lim['max'], self.r_lim['min'])
         return fnorm
     
     def apply_unnorm(self, features):
-        # CLAS12: 3 columns [eta, phi, r], no energy.
+        # CLAS12: 3 columns [eta or theta, phi, r], no energy.
         fnorm = features.clone()
-        fnorm[..., 0] = self.minmax_unnormalize(fnorm[..., 0], self.eta_lim['max'], self.eta_lim['min'])
+        fnorm[..., 0] = self.minmax_unnormalize(fnorm[..., 0], self.angular_lim['max'], self.angular_lim['min'])
         fnorm[..., 1] = self.minmax_unnormalize(fnorm[..., 1], self.phi_lim['max'], self.phi_lim['min'])
         fnorm[..., 2] = self.minmax_unnormalize(fnorm[..., 2], self.r_lim['max'], self.r_lim['min'])
         return fnorm
@@ -347,29 +349,23 @@ class TPCBatchDataset(Dataset):
             features = features[:, window]
             target = target[:, window]
 
-        ## To polar representation — CLAS12: input is 3-column (x,y,z), no energy.
-        ## cartesian_to_polar_batched returns [eta, phi, r].
-        polar_features = cartesian_to_polar_batched(features)
-        # NOTE (CLAS12): no energy column to split off / re-concat.
-
-        ## Normalize the polar representation -> [eta, phi, r] all in ~[0,1]
+        # Convert CLAS12 xyz centers to detector coordinates and normalize them.
+        polar_features = cartesian_to_detector_batched(features, self.coord_system)
         if self.normalize:
             norm_features = self.apply_norm(polar_features)
         else:
             norm_features = polar_features
         
-        # Sort by R (index -1 is still r in the 3-column [eta,phi,r] layout)
+        # Sort by radius before computing the neighbor targets.
         ind = norm_features[...,-1].argsort(dim=1).squeeze(0)
         norm_features = norm_features[:, ind]
-        # CLAS12: norm_features is already 3 columns [eta,phi,r] — pass directly,
-        # no [..., 1:] slice (that would drop eta and leave only 2 columns).
         knearest_points = knn_later_indices_batch(norm_features, k=self.num_pred_points)
         norm_target = target[:, ind]
         
-        # CLAS12 ordering: exact-layer-band radius grouping + 2D Hilbert over (phi, eta)
+        # CLAS12 ordering: exact-layer-band radius grouping + 2D Hilbert over the normalized angles
         # within each band. Replaces both the old space_filling (rescale_serialize_Rlast)
         # and voxelize (Voxelizer HRS) branches entirely.
-        nf = norm_features.squeeze(0)  # (N, 3) = [eta, phi, r]
+        nf = norm_features.squeeze(0)  # (N, 3) = [eta or theta, phi, r]
         zsorter = clas12_band_hilbert_order(
             phi=nf[:, 1],
             eta=nf[:, 0],
@@ -384,7 +380,7 @@ class TPCBatchDataset(Dataset):
         # each kNNN neighbor target with its integer band index (0-5), so the
         # trainer can use cross-entropy on the band while keeping (eta, phi)
         # continuous. Padding (-100) is preserved as -100 (CE ignore_index).
-        # knearest_points layout: (N, k*3) = [eta, phi, r] per neighbor.
+        # knearest_points layout: (N, k*3) = [eta or theta, phi, r] per neighbor.
         if self.band_classification:
             kn = knearest_points.reshape(-1, self.num_pred_points, 3)  # (N, k, 3)
             r_col = kn[..., 2]
@@ -461,6 +457,7 @@ def _split_loader(params, distributed, *, train):
         space_filling_order=getattr(params, 'space_filling_order', None),
         space_filling_curve=getattr(params, 'space_filling_curve', 'z'),
         band_classification=getattr(params, 'band_classification', False),
+        coord_system=getattr(params, 'coord_system', 'eta'),
         hilbert_angular_grid=getattr(params, 'hilbert_angular_grid', DEFAULT_HILBERT_GRID),
     )
     sampler = DistributedSampler(dataset, shuffle=train) if distributed else None

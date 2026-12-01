@@ -37,7 +37,8 @@ from track_finding_metrics import (  # noqa: E402
     summarize_event_metrics,
     track_momentum_by_label,
 )
-from train.downstream.finding_backbone import apply_checkpoint_backbone_options, configure_finding_checkpoint
+from train.downstream.backbone_attachment import configure_attachment
+from train.downstream.finding_backbone import apply_checkpoint_backbone_options
 from train.downstream.track_finding_contract import (
     finding_evaluation_metadata, finding_eligibility_columns, validate_track_finding_modes,
 )
@@ -194,7 +195,7 @@ def configure_evaluation_backbone(params, analysis, checkpoint):
         # A pure random control may use the YAML directly or resolve a reference
         # for its architecture and serialization without loading its weights.
         enabled = None if source == "random" else use_backbone
-    configure_finding_checkpoint(
+    configure_attachment(
         params, enabled=enabled, checkpoint=analysis.get("pretrained_checkpoint"),
         backbone=analysis.get("pretrained_backbone"), catalog=analysis.get("backbone_catalog"),
         root=analysis.get("backbone_root"),
@@ -646,6 +647,7 @@ def main() -> None:
         if getattr(params, "reader_type", None) == "hdf5" and momentum_scale != 1.0:
             raise ValueError("HDF5 momentum targets are already in GeV/c")
         save_points = bool(analysis.get("save_per_point_predictions", False)) or args.save_per_point_predictions
+        coord_system = getattr(params, "coord_system", "eta")
 
         if args.assignment_thresholds is not None:
             run_threshold_sweep(
@@ -753,7 +755,7 @@ def main() -> None:
                                     "pred_signal": bool(evaluated_signal[point_idx]),
                                     "native_pred_label": int(method_pred[point_idx]),
                                     "native_pred_signal": bool(method_pred_signal[point_idx]),
-                                    "eta": float(coords[point_idx, 0]),
+                                    coord_system: float(coords[point_idx, 0]),
                                     "phi": float(coords[point_idx, 1]) if coords.shape[1] > 1 else None,
                                     "r": float(coords[point_idx, 2]) if coords.shape[1] > 2 else None,
                                 })

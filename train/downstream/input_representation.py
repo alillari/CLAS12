@@ -4,7 +4,11 @@ from fm4npp.models.mamba_config import value
 
 
 def input_config(params):
-    return {"input_representation": value(params, "input_representation", "center_only")}
+    config = {"input_representation": value(params, "input_representation", "center_only")}
+    coord_system = value(params, "coord_system", "eta")
+    if coord_system != "eta":
+        config["coord_system"] = coord_system
+    return config
 
 
 def validate_input_representation(params):
@@ -18,5 +22,6 @@ def validate_checkpoint_inputs(checkpoint, params):
     if saved is None:
         raw = checkpoint.get("training_config", checkpoint.get("params", {}))
         saved = input_config({**raw.get("params", {}), **raw})
-    if saved != input_config(params):
-        raise ValueError("Adapter checkpoint input representation differs from the current configuration")
+    current = input_config(params)
+    if saved != current:
+        raise ValueError(f"Checkpoint input representation differs: saved={saved}, requested={current}")

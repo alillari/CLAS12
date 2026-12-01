@@ -87,6 +87,14 @@ class RegressionFeaturesTest(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'backbone encoding mismatch'):
                 validate_regression_encoding(saved, requested)
 
+    def test_theta_encoding_cannot_reuse_eta_adapter(self):
+        theta = dict(coord_system="theta")
+        checkpoint = dict(backbone_encoding=regression_encoding_config(theta))
+        validate_regression_encoding(checkpoint, theta)
+        for saved, requested in (({}, theta), (checkpoint, {})):
+            with self.assertRaisesRegex(ValueError, "backbone encoding mismatch"):
+                validate_regression_encoding(saved, requested)
+
     def test_invalid_config_rejected(self):
         for options in [dict(backbone_sequence_padding=-1), dict(backbone_batch_padding=True),
                         dict(backbone_batch_padding=1.5), dict(regression_matmul_precision='fast'),

@@ -246,6 +246,10 @@ class Trainer():
                 print(f"Loading checkpoint from {self.checkpoint_path}")
 
             checkpoint = torch.load(self.checkpoint_path, map_location=self.device, weights_only=False)
+            saved_coord = (checkpoint.get('backbone_config') or {}).get('coord_system', 'eta')
+            coord_system = getattr(self.params, 'coord_system', 'eta')
+            if saved_coord != coord_system:
+                raise ValueError(f"Checkpoint coordinate system is {saved_coord!r}, requested {coord_system!r}")
             validate_checkpoint_hilbert_grid(checkpoint, self.params)
             validate_checkpoint_architecture(checkpoint, self.model, 'backbone')
 

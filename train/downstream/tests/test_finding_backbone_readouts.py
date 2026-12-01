@@ -10,12 +10,13 @@ import torch
 from torch import nn
 
 from fm4npp.models.frozen_backbone import backbone_fingerprint, random_backbone
+from fm4npp.models.mamba_config import build_backbone
 from fm4npp.models.mambagpt import MambaGPT
+from fm4npp.pretrained import export_backbone_config
 from train.downstream.eval.evaluate_track_finding import configure_evaluation_backbone, load_checkpoint
 from train.downstream.backbone_attachment import backbone_options
-from train.downstream.finding_backbone import (
-    configure_finding_checkpoint, finding_head_state,
-)
+from train.downstream.finding_backbone import finding_head_state
+from train.downstream.input_representation import input_config, validate_checkpoint_inputs
 from train.downstream.track_finding_contract import decoder_settings
 from train.downstream.track_finding_trainer import DownstreamTrainer
 from train.downstream.trackinghead import MambaAttentionHead
@@ -143,18 +144,30 @@ class FindingBackboneReadoutTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "different pretrained backbone weights"):
                     load_checkpoint(trainer, path, use_backbone)
 
-    def test_explicit_eta_descriptor_is_compatible_with_legacy_schema(self):
-        descriptor = {"checkpoint": "/unused", "config": {"coord_system": "eta", "klen": 1}}
-        params = self.params(pretrained_backbone=descriptor)
-        with patch("fm4npp.pretrained.configure_pretrained_backbone"):
-            configure_finding_checkpoint(params)
-        self.assertEqual(params.pretrained_backbone, {
-            "checkpoint": "/unused", "config": {"klen": 1},
-        })
-        self.assertEqual(descriptor["config"]["coord_system"], "eta")
-        descriptor["config"]["coord_system"] = "theta"
-        with self.assertRaisesRegex(ValueError, "requires eta"):
-            configure_finding_checkpoint(params, backbone=descriptor)
+    def test_finding_evaluation_resolves_coordinates_from_weights_or_descriptor(self):
+        config = dict(backbone_version="transformer", embed_dim=16, num_layers_backbone=2,
+                      klen=1, embed_method="pos_only", pe_method="nerf", coord_system="theta")
+        model = build_backbone(config)
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "backbone.pt"
+            theta = export_backbone_config(config, model)
+            unmarked = {key: val for key, val in theta.items() if key != "coord_system"}
+            for metadata, descriptor, expected in ((theta, {}, "theta"), (unmarked, {}, "eta"),
+                    (unmarked, {"coord_system": "theta"}, "theta"),
+                    (unmarked, {"coord_system": "eta"}, "eta")):
+                with self.subTest(expected=expected, descriptor=descriptor, metadata=metadata):
+                    torch.save({"model_state": model.state_dict(), "backbone_config": metadata}, path)
+                    params = self.params()
+                    analysis = {"use_pretrained_backbone": True, "pretrained_backbone": {
+                        "checkpoint": str(path), "config": descriptor,
+                    }}
+                    self.assertTrue(configure_evaluation_backbone(params, analysis, {}))
+                    self.assertEqual(getattr(params, "coord_system", "eta"), expected)
+                    saved = {"input_config": input_config({"coord_system": expected})}
+                    validate_checkpoint_inputs(saved, params)
+                    opposite = "theta" if expected == "eta" else "eta"
+                    with self.assertRaisesRegex(ValueError, "Checkpoint input representation differs"):
+                        validate_checkpoint_inputs(saved, {"coord_system": opposite})
 
     def test_random_source_requires_seed_and_supported_initialization(self):
         for params, message in (

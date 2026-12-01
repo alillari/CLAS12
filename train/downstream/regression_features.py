@@ -26,6 +26,9 @@ def regression_encoding_config(params):
     if feature_kind not in {'accumulated_states', 'residual_updates'}:
         raise ValueError("backbone_feature_kind must be 'accumulated_states' or 'residual_updates'")
     config['feature_kind'] = feature_kind
+    coord_system = value(params, 'coord_system', 'eta')
+    if coord_system != 'eta':
+        config['coord_system'] = coord_system
     return config
 
 

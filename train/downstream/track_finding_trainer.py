@@ -57,10 +57,10 @@ from track_finding_metrics import (
     event_track_metrics,
     summarize_event_metrics,
 )
-from train.downstream.backbone_attachment import RANDOM_SOURCES, build_random_control, read_backbone_features
-from train.downstream.finding_backbone import (
-    configure_finding_checkpoint, finding_head_state,
+from train.downstream.backbone_attachment import (
+    RANDOM_SOURCES, build_random_control, configure_attachment, read_backbone_features,
 )
+from train.downstream.finding_backbone import finding_head_state
 from train.downstream.track_finding_contract import decoder_settings, validate_checkpoint_forward, validate_track_finding_modes
 from train.downstream.track_finding_history import ValidationHistory
 from fm4npp.datasets.track_eligibility import configure_primary_track_cut
@@ -80,7 +80,7 @@ class DownstreamTrainer():
         require_single_process("Track finding")
         validate_track_finding_modes(vars(params), source="track-finding model")
         self.params = params
-        self.backbone_options = configure_finding_checkpoint(params)
+        self.backbone_options = configure_attachment(params)
         validate_input_representation(params)
         if getattr(params, "input_representation", "center_only") == AUX_REPRESENTATION:
             params["return_dict"] = True
@@ -453,6 +453,7 @@ class DownstreamTrainer():
         
         # Lists for CSV data collection
         csv_data = []
+        coord_system = getattr(self.params, 'coord_system', 'eta')
         amp_enabled = torch.cuda.is_available() and self.use_amp
         
         with torch.no_grad():  # Disable gradient calculation
@@ -523,7 +524,7 @@ class DownstreamTrainer():
                             }
                             if point_coords.numel() == 3:
                                 row.update({
-                                    'eta': point_coords[0].item(),
+                                    coord_system: point_coords[0].item(),
                                     'phi': point_coords[1].item(),
                                     'r': point_coords[2].item(),
                                 })

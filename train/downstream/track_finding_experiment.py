@@ -22,8 +22,7 @@ sys.path.insert(0, str(REPO_ROOT))
 sys.path.insert(0, str(DOWNSTREAM_DIR))
 
 from fm4npp.models.mamba_config import backbone_version, adapter_options
-from train.downstream.backbone_attachment import apply_attachment_overrides
-from train.downstream.finding_backbone import configure_finding_checkpoint
+from train.downstream.backbone_attachment import apply_attachment_overrides, configure_attachment
 from fm4npp.utils import YParams
 from fm4npp.datasets.track_eligibility import configure_primary_track_cut
 from fm4npp.artifact_paths import artifact_path
@@ -144,7 +143,7 @@ def resolve_params(config: TrackFindingExperimentConfig) -> YParams:
         params.seed = int(config.seed)
 
     apply_attachment_overrides(params, config)
-    configure_finding_checkpoint(
+    configure_attachment(
         params, enabled=config.usepretrain, checkpoint=config.pretrained_ckpt,
         backbone=config.backbone, catalog=config.backbone_catalog, root=config.backbone_root,
     )

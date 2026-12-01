@@ -1,20 +1,8 @@
 """Track finder backbone options and compatibility with the conventional audit."""
 
-from collections.abc import Mapping
 from train.downstream.backbone_attachment import (
-    apply_backbone_options, configure_attachment, saved_backbone_options,
+    apply_backbone_options, saved_backbone_options,
 )
-
-
-def configure_finding_checkpoint(params, *, backbone=None, **options):
-    """Resolve a frozen reference with the base finder's eta serialization."""
-    if getattr(params, "coord_system", "eta") != "eta":
-        raise ValueError("Track finding on this data loader requires eta input coordinates")
-    if backbone is None:
-        params.pretrained_backbone = _eta_descriptor(getattr(params, "pretrained_backbone", None))
-    else:
-        backbone = _eta_descriptor(backbone)
-    return configure_attachment(params, backbone=backbone, **options)
 
 
 def checkpoint_backbone_options(checkpoint):
@@ -55,16 +43,6 @@ def apply_checkpoint_backbone_options(params, checkpoint):
     saved = checkpoint_backbone_options(checkpoint)
     apply_backbone_options(params, saved)
     return saved
-
-
-def _eta_descriptor(selection):
-    """The base catalog schema predates the explicit eta coordinate tag."""
-    if not isinstance(selection, Mapping):
-        return selection
-    config = dict(selection.get("config") or {})
-    if config.pop("coord_system", "eta") != "eta":
-        raise ValueError("Track finding on this data loader requires eta input coordinates")
-    return {**selection, "config": config}
 
 
 def finding_head_state(checkpoint, *, inference):

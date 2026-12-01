@@ -28,9 +28,21 @@ outward-band coordinate targets. Point cuts and target construction affect the
 training population/objective; preserve them when comparing these recipes.
 
 The shared pretraining and downstream default is `hilbert_angular_grid: unit_v2`.
-It maps normalized phi and eta over the full 1,024-cell axes within each detector
-band. Input coordinates retain their full precision. Outward-neighbor targets
+It maps normalized phi and the first angular coordinate over the full
+1,024-cell axes within each detector band. Input coordinates retain their full
+precision. Outward-neighbor targets
 are computed before the Hilbert permutation and follow their source clusters.
+
+Set `coord_system: theta` in your pretraining YAML profile to use normalized
+polar angle from the detector origin, measured from the positive z axis. The
+normalization maps 32.8° to 0 and 167° to 1. The first coordinate in both the
+inputs and neighbor targets is then theta. Hilbert ordering uses normalized
+theta and phi. Existing profiles default to `coord_system: eta`.
+
+New backbone checkpoints record the coordinate system and resume checks it.
+For a historical theta backbone without this metadata, set
+`coord_system: theta` in the backbone catalog entry when attaching the backbone
+downstream.
 
 To resume or evaluate a historical backbone or adapter, set the model recipe to
 `hilbert_angular_grid: legacy_v1`. This reproduces the original scaling by 10,000

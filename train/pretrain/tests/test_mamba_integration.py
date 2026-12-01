@@ -39,8 +39,7 @@ def params(version="mamba2", **overrides):
 
 
 def make_trainer(directory, version="mamba2", **overrides):
-    channels = 7 if overrides.get("embed_method") == "pos_plus_aux" else 3
-    batch = (torch.rand(2, 5, channels), None, torch.rand(2, 5, 3))
+    batch = (torch.rand(2, 5, 3), None, torch.rand(2, 5, 3))
     args = SimpleNamespace(root_dir=directory, config=version, run_num="test")
     with patch.object(pretrain, "get_data_loader", return_value=([batch], None, [batch], None)), \
             patch("fm4npp.models.mamba2.RMSNormGated", None):
@@ -54,17 +53,35 @@ class PretrainingIntegrationTest(unittest.TestCase):
             trainer.save_checkpoint(trainer.checkpoint_path)
             saved = torch.load(trainer.checkpoint_path, map_location="cpu", weights_only=False)
             self.assertEqual(saved["hilbert_angular_grid"], "unit_v2")
+            self.assertEqual(saved["backbone_config"]["coord_system"], "eta")
             self.assertEqual(saved["backbone_config"]["backbone_version"], "transformer")
             resolved = resolve_backbone({"checkpoint": trainer.checkpoint_path})
             build_backbone(resolved["config"]).load_state_dict(saved["model_state"], strict=True)
             make_trainer(root, "transformer")
             with self.assertRaisesRegex(ValueError, "Checkpoint Hilbert grid"):
                 make_trainer(root, "transformer", hilbert_angular_grid="legacy_v1")
+            del saved["backbone_config"]["coord_system"]
+            torch.save(saved, trainer.checkpoint_path)
+            make_trainer(root, "transformer")
+            with self.assertRaisesRegex(ValueError, "coordinate system"):
+                make_trainer(root, "transformer", coord_system="theta")
             del saved["hilbert_angular_grid"]
             torch.save(saved, trainer.checkpoint_path)
             with self.assertRaisesRegex(ValueError, "Unmarked historical checkpoints"):
                 make_trainer(root, "transformer")
             make_trainer(root, "transformer", hilbert_angular_grid="legacy_v1")
+
+    def test_theta_checkpoint_requires_matching_coordinates_to_resume(self):
+        with tempfile.TemporaryDirectory() as root:
+            trainer = make_trainer(root, "transformer", coord_system="theta")
+            trainer.save_checkpoint(trainer.checkpoint_path)
+            selection = {"checkpoint": trainer.checkpoint_path}
+            self.assertEqual(resolve_backbone(selection)["config"]["coord_system"], "theta")
+            make_trainer(root, "transformer", coord_system="theta")
+            with self.assertRaisesRegex(ValueError, "coordinate system"):
+                make_trainer(root, "transformer")
+            with self.assertRaisesRegex(ValueError, "Conflicting backbone settings"):
+                resolve_backbone({**selection, "config": {"coord_system": "eta"}})
 
     def test_short_cli_uses_the_hdf5_recipe(self):
         with patch("sys.argv", ["train.pretrain", "--data-root", "/sample/skim"]), \
@@ -125,26 +142,22 @@ class PretrainingIntegrationTest(unittest.TestCase):
             self.assertTrue(Path(trainer.checkpoint_path).is_file())
 
     def test_current_recipe_defaults_keep_mamba1_weights_and_shapes(self):
-        for file, key in (("mamba_v602_sweep.yaml", "scale_w64_d12_v602"),
-                          ("mamba_v701_aux_sweep.yaml", "scale_w64_d12_v701aux"),
-                          ("mamba_v701_pitch_sweep.yaml", "scale_w64_d12_v701pitch")):
-            with self.subTest(recipe=key):
-                config = yaml.safe_load((ROOT / "scripts/configs" / file).read_text())[key]
-                config["num_layers_backbone"] = 1
-                torch.manual_seed(81)
-                old = Mamba1GPT(embed_dim=config["embed_dim"], num_layers=1,
-                                d_state=config["d_state"], klen=config["klen"],
-                                dropout=config["dropout"], embed_method=config["embed_method"],
-                                pe_method=config["pe_method"])
-                torch.manual_seed(81)
-                new = build_backbone(config, default="mamba1")
-                self.assertEqual(old.state_dict().keys(), new.state_dict().keys())
-                for name, value in old.state_dict().items():
-                    torch.testing.assert_close(new.state_dict()[name], value, rtol=0, atol=0)
-                self.assertEqual(new.backbone_version, "mamba1")
-                width = 3 if config["embed_method"] == "pos_only" else 7
-                embedding, _ = new.embedder(torch.rand(2, 5, width))
-                self.assertEqual(embedding.shape, (2, 5, 64))
+        path = ROOT / "scripts/configs/mamba_v602_sweep.yaml"
+        config = yaml.safe_load(path.read_text())["scale_w64_d12_v602"]
+        config["num_layers_backbone"] = 1
+        torch.manual_seed(81)
+        old = Mamba1GPT(embed_dim=config["embed_dim"], num_layers=1,
+                        d_state=config["d_state"], klen=config["klen"],
+                        dropout=config["dropout"], embed_method=config["embed_method"],
+                        pe_method=config["pe_method"])
+        torch.manual_seed(81)
+        new = build_backbone(config, default="mamba1")
+        self.assertEqual(old.state_dict().keys(), new.state_dict().keys())
+        for name, value in old.state_dict().items():
+            torch.testing.assert_close(new.state_dict()[name], value, rtol=0, atol=0)
+        self.assertEqual(new.backbone_version, "mamba1")
+        embedding, _ = new.embedder(torch.rand(2, 5, 3))
+        self.assertEqual(embedding.shape, (2, 5, 64))
 
     def test_mup_training_validation_limit_and_named_resume(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -284,25 +297,25 @@ class LegacyOptimizerResumeTest(unittest.TestCase):
 @unittest.skipUnless(torch.cuda.is_available() and HAS_MAMBA3,
                      "CUDA and Mamba3 are required for trainer execution")
 class PretrainingCUDATest(unittest.TestCase):
-    def test_mamba3_mup_center_and_aux_training_validation_and_resume(self):
-        for method in ("pos_only", "pos_plus_aux"):
-            with self.subTest(embed_method=method), tempfile.TemporaryDirectory() as directory:
-                options = dict(use_mup=True, mup_base_width=128, embed_method=method)
-                trainer = make_trainer(directory, "mamba3", **options)
-                trainer.train_one_epoch()
-                self.assertTrue(torch.isfinite(trainer.logs["val_loss"]).all())
-                self.assertTrue(all(p.grad is None or torch.isfinite(p.grad).all()
-                                    for p in trainer.model.parameters()))
-                expected = {name: tensor.clone() for name, tensor in trainer.model.state_dict().items()}
-                resumed = make_trainer(directory, "mamba3", **options)
-                self.assertEqual(resumed.iters, 1)
-                for name, tensor in expected.items():
-                    torch.testing.assert_close(resumed.model.state_dict()[name], tensor, rtol=0, atol=0)
-                resumed.train_one_epoch()
-                self.assertEqual(resumed.iters, 2)
-                rate = resumed.scheduler.get_lr()[0]
-                for index, group in enumerate(resumed.optimizer.param_groups):
-                    self.assertAlmostEqual(group["lr"], rate / .5 if index in resumed._mup_matrix_group_indices else rate)
+    def test_mamba3_mup_training_validation_and_resume(self):
+        with tempfile.TemporaryDirectory() as directory:
+            options = dict(use_mup=True, mup_base_width=128, embed_method="pos_only")
+            trainer = make_trainer(directory, "mamba3", **options)
+            trainer.train_one_epoch()
+            self.assertTrue(torch.isfinite(trainer.logs["val_loss"]).all())
+            self.assertTrue(all(p.grad is None or torch.isfinite(p.grad).all()
+                                for p in trainer.model.parameters()))
+            expected = {name: tensor.clone() for name, tensor in trainer.model.state_dict().items()}
+            resumed = make_trainer(directory, "mamba3", **options)
+            self.assertEqual(resumed.iters, 1)
+            for name, tensor in expected.items():
+                torch.testing.assert_close(resumed.model.state_dict()[name], tensor, rtol=0, atol=0)
+            resumed.train_one_epoch()
+            self.assertEqual(resumed.iters, 2)
+            rate = resumed.scheduler.get_lr()[0]
+            for index, group in enumerate(resumed.optimizer.param_groups):
+                self.assertAlmostEqual(group["lr"], rate / .5 if index in resumed._mup_matrix_group_indices else rate)
+
 
 
 if __name__ == "__main__":

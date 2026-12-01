@@ -11,8 +11,6 @@ serialization, target, batch and width choices in detail.
 | --- | --- | --- |
 | [Chinchilla sweep](../../scripts/configs/mamba_chinchilla_sweep.yaml) | `scale_w512_d12_chinchilla` | Center coordinates; six widths with width-dependent 100k–1.6M update budgets. Width 512 uses 200k. Portable environment paths. |
 | [v6 center sweep](../../scripts/configs/mamba_v602_sweep.yaml) | `scale_w64_d12_v602` | Centers; all six widths use 100k updates. Edit machine-specific paths in a copy. |
-| [v7 length sweep](../../scripts/configs/mamba_v701_aux_sweep.yaml) | `scale_w64_d12_v701aux` | Centers + local strip direction + length; edit paths in a copy. |
-| [v7 pitch sweep](../../scripts/configs/mamba_v701_pitch_sweep.yaml) | `scale_w64_d12_v701pitch` | Centers + local strip direction + pitch; edit paths in a copy. |
 | [Transformer](../../scripts/configs/transformer_pretrain.yaml) | See [Transformer support](../TRANSFORMER_SUPPORT.md) | Causal attention with independently selected NoPE/RoPE settings. |
 
 The Mamba sweep profiles use depth 12, `d_state: 16`, convolution 4, expand 2
@@ -28,9 +26,21 @@ outward-band coordinate targets. Point cuts and target construction affect the
 training population/objective; preserve them when comparing these recipes.
 
 The shared pretraining and downstream default is `hilbert_angular_grid: unit_v2`.
-It maps normalized phi and eta over the full 1,024-cell axes within each detector
-band. Input coordinates retain their full precision. Outward-neighbor targets
+It maps normalized phi and the first angular coordinate over the full
+1,024-cell axes within each detector band. Input coordinates retain their full
+precision. Outward-neighbor targets
 are computed before the Hilbert permutation and follow their source clusters.
+
+Set `coord_system: theta` in your pretraining YAML profile to use normalized
+polar angle from the detector origin, measured from the positive z axis. The
+normalization maps 32.8° to 0 and 167° to 1. The first coordinate in both the
+inputs and neighbor targets is then theta. Hilbert ordering uses normalized
+theta and phi. Existing profiles default to `coord_system: eta`.
+
+New backbone checkpoints record the coordinate system and resume checks it.
+For a historical theta backbone without this metadata, set
+`coord_system: theta` in the backbone catalog entry when attaching the backbone
+downstream.
 
 To resume or evaluate a historical backbone or adapter, set the model recipe to
 `hilbert_angular_grid: legacy_v1`. This reproduces the original scaling by 10,000
@@ -46,10 +56,9 @@ changes token order in existing recipes that omit this setting.
 
 Their required split trees are `features_{pretrain,test}` and `seg_target_{pretrain,test}`. The trainer uses the `test` trees for
 validation, so reserve separate source events for final downstream evaluation.
-`reader_type: ragged_mmap` selects RaggedMmap input; `ragged_npy` is the legacy
-values/offsets reader. Geometry recipes additionally need aligned
-`cluster_geometry_context_target_{pretrain,test}` with the selected four
-auxiliary features.
+Use v6.02 with `reader_type: ragged_mmap` for new mmap runs. The named v7.01
+mmap product is retired. The legacy values/offsets reader remains available as
+`ragged_npy`.
 
 For the background-merged HDF5 skim, point `CLAS12_PRETRAIN_DATA` at the
 published directory containing `manifest.json` and run the command below with
@@ -60,9 +69,8 @@ cut or 10-million-event limit in this profile. Longer events increase the
 cost of the pairwise neighbor calculation. Measure batch size on your hardware.
 
 Other pretraining profiles can opt in with `reader_type: hdf5` and
-`limit_data: false`. The usual geometry options read direction, length and
-pitch from cluster rows. The reader opens shards lazily in each worker and
-only reads the requested fields. `CVTClusterEvents.read(i, fields)` in
+`limit_data: false`. The reader opens shards lazily in each worker and
+reads the requested fields. `CVTClusterEvents.read(i, fields)` in
 `fm4npp.datasets.cvt_hdf5` also accepts event, particle and native reco
 fields, sliced with each collection's own offsets. The loader requires h5py.
 
@@ -101,7 +109,7 @@ initializes Torch's seed to 42. The documented command starts a single training 
 
 For intentional recipe changes, copy the chosen YAML to an external run/config
 directory, edit the named profile and pass that copy via `--yaml_config`.
-For the v6/v7 recipes, replace `data_root`, `stat_dir`, `checkpoint_dir` and any
+For the v6.02 recipes, replace `data_root`, `stat_dir`, `checkpoint_dir` and any
 other machine-specific paths. Preserve the chosen file with the run.
 
 ## Inspect outputs and use the backbone
@@ -132,10 +140,7 @@ missing metadata for historical checkpoints, including Mike's campaign 5.
 
 For legacy checkpoints selected by an explicit path, use matching family, width, depth,
 state, convolution/expand settings where applicable, `klen`, positional encoding
-and input representation. For supported four-column auxiliary inputs, match
-the length/pitch choice and use the regression `clas12_pos_plus_aux_v1` feature
-contract. Auxiliary support is specific to each downstream path; inspect its
-[training options](../downstream/TRAINING_OPTIONS.md).
+and input representation.
 
 Select `backbone_version: mamba2` or `mamba3` only with valid family options;
 Mamba3 currently supports SISO. Downstream `adapter_version` independently

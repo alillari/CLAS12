@@ -329,8 +329,8 @@ def validate_regression_training(params):
             "Single-target momentum training is retired; use task=mom. "
             "Historical scalar checkpoints remain evaluable."
         )
-    if params.get("input_representation", "center_only") not in {"center_only", "clas12_pos_plus_aux_v1"}:
-        raise ValueError("Use center_only or clas12_pos_plus_aux_v1; endpoint-geometry training is retired.")
+    if params.get("input_representation", "center_only") != "center_only":
+        raise ValueError("Only input_representation=center_only is supported.")
     if resolve_regression_loss(task, params.get("regression_loss")) not in {"mse", "mae", "huber"}:
         raise ValueError("Use regression_loss=mae, mse or huber; physical-resolution losses are retired.")
     if params.get("checkpoint_selection", "validation_loss") != "validation_loss":

@@ -29,7 +29,7 @@ directional attention mask. Independently changing one encoding never changes
 the other's selection.
 
 `embed_method` and `pe_method` retain their detector-coordinate meaning. NoPE
-does **not** remove geometry. Backbones support `pos_only`, `pos_plus_aux`, `add`,
+keeps the detector-coordinate embedding. Backbones support `pos_only`, `add`,
 and `concat`. Coordinate embedding and token serialization remain the existing
 data contract. Pretraining predicts the existing outward-band neighbor targets;
 it does not introduce a text-style token shift or a different target definition.

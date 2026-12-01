@@ -88,7 +88,7 @@ class MLPHead(nn.Module):
 class MambaHead(nn.Module):
     def __init__(self, input_dim, embed_dim=256, num_layers=3, d_state=64, d_conv=4, expand=2, 
                  num_embedder_layers=1, d_state_embedder=64, d_conv_embedder=4, expand_embedder=2,
-                 num_feature_layers=15, num_output_dim=5, return_embedding=False, dropout=0.0, *, embed_method="add", pe_method="nerf", adapter_version="mamba2", adapter_block_kwargs=None, pos_dim=3, aux_dim=4):
+                 num_feature_layers=15, num_output_dim=5, return_embedding=False, dropout=0.0, *, embed_method="add", pe_method="nerf", adapter_version="mamba2", adapter_block_kwargs=None):
         super().__init__()
         self.adapter_version = adapter_version
         if adapter_version == "transformer" and num_layers < 1:
@@ -130,11 +130,10 @@ class MambaHead(nn.Module):
         # Noise prediction head go from point embedding
         self.out_mlp = MLPHead(embed_dim, num_output_dim, dropout=dropout)
 
-        embedders = {"add": EmbedderAdd, "concat": EmbedderConcat, "pos_only": EmbedderPosOnly, "pos_plus_aux": EmbedderPosPlusAux}
+        embedders = {"add": EmbedderAdd, "concat": EmbedderConcat, "pos_only": EmbedderPosOnly}
         if embed_method not in embedders:
             raise ValueError(f"Unknown embed_method: {embed_method}")
-        self.embedder = embedders[embed_method](pe_method=pe_method, embed_dim=input_dim,
-                                                  **(dict(pos_dim=pos_dim, aux_dim=aux_dim) if embed_method == "pos_plus_aux" else {}))
+        self.embedder = embedders[embed_method](pe_method=pe_method, embed_dim=input_dim)
         self.register_parameter(
             "weighted_avg_weights", nn.Parameter(torch.ones(num_feature_layers)) if num_feature_layers else None,
         )
@@ -201,8 +200,7 @@ class MambaTrackRegressionHead(nn.Module):
                  num_feature_layers=15, num_output_dim=3, return_embedding=False, dropout=0.0,
                  pooling="mean", embed_method="add", pe_method="nerf",
                  target_mean=None, target_std=None,
-                 input_representation="center_only",
-                 pos_dim=3, aux_dim=4, *, adapter_version="mamba2", adapter_block_kwargs=None):
+                 *, adapter_version="mamba2", adapter_block_kwargs=None):
         super().__init__()
         self.adapter_version = adapter_version
         if adapter_version == "transformer" and num_layers < 1:
@@ -210,15 +208,6 @@ class MambaTrackRegressionHead(nn.Module):
         self.input_dim = input_dim
         self.embed_dim = embed_dim
         self.return_embedding = return_embedding
-        self.input_representation = str(input_representation)
-        if self.input_representation not in {
-            "center_only", "clas12_pos_plus_aux_v1"
-        }:
-            raise ValueError(
-                "input_representation must be 'center_only' "
-                "or 'clas12_pos_plus_aux_v1', "
-                f"got {self.input_representation!r}"
-            )
         self.target_normalizer = RegressionTargetNormalizer(
             num_output_dim, mean=target_mean, std=target_std
         )
@@ -227,8 +216,6 @@ class MambaTrackRegressionHead(nn.Module):
             Embedder = EmbedderConcat
         elif embed_method == "pos_only":
             Embedder = EmbedderPosOnly
-        elif embed_method == "pos_plus_aux":
-            Embedder = EmbedderPosPlusAux
         elif embed_method == "add":
             Embedder = EmbedderAdd
         else:
@@ -274,15 +261,7 @@ class MambaTrackRegressionHead(nn.Module):
         # Noise prediction head go from point embedding
         self.out_mlp = MLPHead(embed_dim, num_output_dim, dropout=dropout)
 
-        if embed_method == "pos_plus_aux":
-            self.embedder = Embedder(
-                pe_method=pe_method,
-                embed_dim=input_dim,
-                pos_dim=pos_dim,
-                aux_dim=aux_dim,
-            )
-        else:
-            self.embedder = Embedder(pe_method=pe_method, embed_dim=input_dim)
+        self.embedder = Embedder(pe_method=pe_method, embed_dim=input_dim)
         self.register_parameter(
             "weighted_avg_weights", nn.Parameter(torch.ones(num_feature_layers)) if num_feature_layers else None,
         )
@@ -370,7 +349,7 @@ MambaRegressionHead = MambaTrackRegressionHead
 class AttentionHead(nn.Module):
     def __init__(self, input_dim, embed_dim=256, num_layers=3, num_heads = 4, 
                  num_embedder_layers=1, d_state_embedder=64, d_conv_embedder=4, expand_embedder=2,
-                 num_feature_layers=15, num_output_dim=5, return_embedding=False, embed_method='add', pe_method = 'nerf', dropout=0.0, ffn_dim=512, adapter_FFN = True, *, adapter_version="mamba2", adapter_block_kwargs=None, pos_dim=3, aux_dim=4):
+                 num_feature_layers=15, num_output_dim=5, return_embedding=False, embed_method='add', pe_method = 'nerf', dropout=0.0, ffn_dim=512, adapter_FFN = True, *, adapter_version="mamba2", adapter_block_kwargs=None):
         super().__init__()
         self.adapter_version = adapter_version
         if adapter_version == "transformer" and num_layers < 1:
@@ -383,8 +362,6 @@ class AttentionHead(nn.Module):
             Embedder = EmbedderConcat
         elif embed_method == 'pos_only':
             Embedder = EmbedderPosOnly
-        elif embed_method == 'pos_plus_aux':
-            Embedder = EmbedderPosPlusAux
         elif embed_method == 'add':
             Embedder = EmbedderAdd
         else:
@@ -431,11 +408,8 @@ class AttentionHead(nn.Module):
         # Noise prediction head go from point embedding
         self.out_mlp = MLPHead(embed_dim, num_output_dim, dropout=dropout)
 
-        # Historical attention-head checkpoints always used NeRF. Preserve that
-        # topology for existing embeddings; auxiliary backbones declare theirs.
-        embedding_pe_method = pe_method if embed_method == "pos_plus_aux" else "nerf"
-        self.embedder = Embedder(pe_method=embedding_pe_method, embed_dim=input_dim,
-                                 **(dict(pos_dim=pos_dim, aux_dim=aux_dim) if embed_method == "pos_plus_aux" else {}))
+        # Historical attention-head checkpoints used NeRF.
+        self.embedder = Embedder(pe_method="nerf", embed_dim=input_dim)
         self.register_parameter(
             "weighted_avg_weights", nn.Parameter(torch.ones(num_feature_layers)) if num_feature_layers else None,
         )

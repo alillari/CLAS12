@@ -149,8 +149,7 @@ def build_backbone(params, default="mamba2", *, mamba3_head_at_construction=Fals
         from fm4npp.models.transformer import TransformerGPT
         options = transformer_options(params, "backbone")
         common.pop("dropout")
-        model = TransformerGPT(**common, **options,
-                               pos_dim=value(params, "pos_dim", 3), aux_dim=value(params, "aux_dim", 4))
+        model = TransformerGPT(**common, **options)
         common["dropout"] = options["dropout"]
         return _finish_backbone(model, params, version, common)
     if version in MAMBA_VERSIONS:
@@ -165,7 +164,6 @@ def build_backbone(params, default="mamba2", *, mamba3_head_at_construction=Fals
         else:
             options_for_head = {}
         model = cls(**common, d_state=d_state, d_conv=d_conv, expand=expand,
-                    pos_dim=value(params, "pos_dim", 3), aux_dim=value(params, "aux_dim", 4),
                     block_kwargs=options, **options_for_head)
         return _finish_backbone(model, params, version, common)
     common["num_heads"] = value(params, "num_heads_backbone", 4)
@@ -198,8 +196,7 @@ def _finish_backbone(model, params, version, common):
     config = dict(backbone_version=version, embed_dim=common["embed_dim"],
                   num_layers_backbone=common["num_layers"], klen=common["klen"],
                   dropout=common["dropout"], embed_method=common["embed_method"],
-                  pe_method=common["pe_method"], pos_dim=value(params, "pos_dim", 3),
-                  aux_dim=value(params, "aux_dim", 4), backbone_output_dim=int(output_dim))
+                  pe_method=common["pe_method"], backbone_output_dim=int(output_dim))
     blocks = list(architecture_metadata(model)["blocks"].values())
     if blocks:
         config.update({key: blocks[0][key] for key in BLOCK_KEYS if key in blocks[0]})
@@ -261,6 +258,16 @@ def architecture_metadata(model):
     return metadata
 
 
+def _checkpoint_architecture(metadata):
+    if metadata is None or not isinstance(metadata.get("input_embedding"), Mapping):
+        return metadata
+    # Older Transformer checkpoints recorded unused auxiliary dimensions even
+    # for center-only embeddings. The saved embedding method still has to match.
+    embedding = {key: val for key, val in metadata["input_embedding"].items()
+                 if key not in {"pos_dim", "aux_dim"}}
+    return {**metadata, "input_embedding": embedding}
+
+
 def validate_checkpoint_architecture(checkpoint, model, kind, *, backbone=None):
     """Validate new metadata, and reject legacy block-family mismatches.
 
@@ -272,12 +279,12 @@ def validate_checkpoint_architecture(checkpoint, model, kind, *, backbone=None):
     if saved is None and (expected["version"] == "transformer" or
                           any(c["version"] == "transformer" for c in expected["blocks"].values())):
         raise ValueError("Transformer checkpoints require architecture metadata to validate NoPE/RoPE and causality")
-    if saved is not None and saved != expected:
+    if saved is not None and _checkpoint_architecture(saved) != expected:
         raise ValueError(f"Checkpoint {kind} architecture does not match current configuration: "
                          f"checkpoint={saved}, current={expected}")
     if kind == "adapter" and backbone is not None:
         saved_backbone = checkpoint.get("backbone_architecture")
-        if saved_backbone is not None and saved_backbone != architecture_metadata(backbone):
+        if saved_backbone is not None and _checkpoint_architecture(saved_backbone) != architecture_metadata(backbone):
             raise ValueError("Adapter checkpoint was trained with a different backbone architecture")
     state = checkpoint.get("model_state" if kind == "backbone" else "model_state_dict", {})
     state = {k.removeprefix("module."): v for k, v in state.items()}

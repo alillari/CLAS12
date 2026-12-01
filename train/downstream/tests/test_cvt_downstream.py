@@ -3,6 +3,7 @@ import pickle
 import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 
 import numpy as np
 import torch
@@ -10,8 +11,11 @@ from mmap_ninja import RaggedMmap
 from torch.utils.data import DataLoader
 
 from fm4npp.datasets.cvt_downstream import CVTDownstreamSource, downstream_split
-from fm4npp.datasets.dataset import TPCBatchDataset, EventSegmentTPCBatchDataset, MyCollator
-from train.pretrain.tests.test_cvt_hdf5 import publish_fixture
+from fm4npp.datasets.dataset import (
+    TPCBatchDataset, EventSegmentTPCBatchDataset, MyCollator, get_data_loader, get_val_loader,
+)
+from fm4npp.datasets.dataset_pretrain import get_data_loader as get_pretraining_loaders
+from train.pretrain.tests.test_cvt_hdf5 import loaders_params, publish_fixture
 
 
 def event(ordinal=0, clones=False):
@@ -58,6 +62,42 @@ class DownstreamHDF5Test(unittest.TestCase):
 
     def tearDown(self):
         self.tmp.cleanup()
+
+    def test_theta_tokens_match_between_pretraining_and_downstream_loaders(self):
+        pretraining = loaders_params(self.root)
+        pretraining.coord_system = "theta"
+        train, _, validation, _ = get_pretraining_loaders(pretraining, False)
+
+        params = SimpleNamespace(**pretraining.params)
+        params.coord_system = "theta"
+        params.data_root = params.data_root_test = self.root
+        params.local_batch_size = params.local_valid_batch_size = 1
+        params.num_data_workers = 0
+        params.adapter_sample_mode = "event"
+        params.return_dict = True
+        downstream_train, _, downstream_validation, _ = get_data_loader(params, False)
+        points, labels, _ = train.dataset[0]
+        for actual in (validation.dataset[0][0], downstream_train.dataset[0]["points"],
+                       downstream_validation.dataset[0]["points"], get_val_loader(params, False).dataset[0]["points"]):
+            torch.testing.assert_close(actual, points, rtol=0, atol=0)
+
+        # The fixture has unique radii. Compare in radius order independently of serialization.
+        theta = np.degrees(np.arctan2(np.arange(8) + 7., np.arange(8)))
+        expected = torch.tensor((theta - 32.8) / (167.0 - 32.8), dtype=points.dtype)
+        torch.testing.assert_close(points[points[:, 2].argsort(), 0], expected)
+        self.assertEqual(labels.shape, (8,))
+
+        params.adapter_sample_mode = "event_segment"
+        params.segment_min_clusters = 2
+        segments = get_val_loader(params, False).dataset
+        segment = segments[0]["points"]
+        expected_segment = points[labels == segments.idxlist[0][1]]
+        torch.testing.assert_close(segment, expected_segment, rtol=0, atol=0)
+
+    def test_theta_requires_cartesian_cvt_source(self):
+        for options in (dict(input_layout="etaphr"), dict(get_cart=True)):
+            with self.subTest(options=options), self.assertRaisesRegex(ValueError, "require xyz inputs"):
+                TPCBatchDataset(self.root, coord_system="theta", **options)
 
     def test_explicit_joins_and_binary_policy(self):
         source = CVTDownstreamSource(self.root, "train")
@@ -108,13 +148,20 @@ class DownstreamHDF5Test(unittest.TestCase):
             self.assertEqual(batch["source_id"].tolist(), [17])
             self.assertEqual(batch["original_ordinal"].tolist(), [0])
 
-    def test_same_tensor_contract_as_legacy_including_geometry(self):
+    def test_retired_mmap_paths_fail_before_reading(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "mmap_canonical_loose_truthseg_event_v7_01_complete_20260930"
+            for cls in (TPCBatchDataset, EventSegmentTPCBatchDataset):
+                with self.subTest(dataset=cls.__name__), self.assertRaisesRegex(ValueError, r"v7\.01"):
+                    cls(root)
+
+    def test_same_center_tensor_contract_as_legacy(self):
         source = CVTDownstreamSource(self.root, "train")
         with tempfile.TemporaryDirectory() as tmp:
             for stem in source.fields:
                 RaggedMmap.from_lists(Path(tmp) / f"{stem}_train", [source.point_field(0, stem)])
             options = dict(split="train", normalize=False, voxelize=False, return_dict=True,
-                           return_coatjava_seg_pred=True, input_representation="clas12_pos_plus_aux_v1",
+                           return_coatjava_seg_pred=True,
                            compute_neighbors=False)
             legacy = TPCBatchDataset(tmp, **options)[0]
             hdf5 = TPCBatchDataset(self.root, reader_type="hdf5", **options)[0]
@@ -140,7 +187,6 @@ class DownstreamHDF5Test(unittest.TestCase):
                 loader = TPCBatchDataset(root, split='train', reader_type='hdf5',
                                         hilbert_angular_grid=grid, normalize=True,
                                         voxelize=False, return_dict=True, compute_neighbors=False,
-                                        input_representation='clas12_pos_plus_aux_v1',
                                         return_coatjava_seg_pred=True)
                 single = loader[1]
                 self.assertEqual(single['points'].shape, (1, 3))
@@ -148,11 +194,11 @@ class DownstreamHDF5Test(unittest.TestCase):
                 self.assertEqual(single['noise_target'].tolist(), [0])
                 samples.append(loader[0])
             old, new = samples
-            old_ids, new_ids = old['token_context'][:, 3], new['token_context'][:, 3]
-            self.assertFalse(torch.equal(old_ids, new_ids))
+            old_eta, new_eta = old['points'][:, 0], new['points'][:, 0]
+            self.assertFalse(torch.equal(old_eta, new_eta))
             for key, value in old.items():
                 if torch.is_tensor(value):
-                    torch.testing.assert_close(value[old_ids.argsort()], new[key][new_ids.argsort()],
+                    torch.testing.assert_close(value[old_eta.argsort()], new[key][new_eta.argsort()],
                                                rtol=0, atol=0, equal_nan=True)
 
     def test_default_splits(self):

@@ -1,5 +1,15 @@
 # Branch inventory and historical experiments
 
+## Retired CVT v7.01 mmap recipes
+
+The v7.01 sweeps tested cluster direction with strip length or pitch. The
+shared repository no longer supports this mmap product or its geometry
+sidecars. The `pos_plus_aux` embedding and its training paths are also retired.
+The [previous main revision](https://github.com/alillari/CLAS12/tree/ad50100f245bf73038bcd7ab5d575872ba6e4039/scripts/configs)
+contains both sweeps and all four downstream presets for historical replay.
+Use v6.02 for new mmap runs or published CVT cluster HDF5 for center-only input.
+Pre-v6 mmap products and checkpoints retain their historical status.
+
 ## Active GitHub branches
 
 GitHub branch tips for 2026-11-04. The `main` tip is the parent of this update.

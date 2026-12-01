@@ -29,7 +29,7 @@ from train.downstream.backbone_attachment import (
     RANDOM_SOURCES, attachment_metadata, build_random_control, configure_attachment,
     feature_layer_count, uses_frozen_backbone, validate_attachment_metadata,
 )
-from train.downstream.input_representation import representation_input, validate_input_representation
+from train.downstream.input_representation import validate_input_representation
 from fm4npp.datasets.dataset import *
 from fm4npp.hilbert import (
     DEFAULT_HILBERT_GRID, validate_hilbert_grid, validate_checkpoint_hilbert_grid,
@@ -89,8 +89,6 @@ def build_regression_head(trainer):
         dropout=regression_dropout(trainer.params),
         target_mean=trainer.regression_target_stats["mean"],
         target_std=trainer.regression_target_stats["std"],
-        input_representation=getattr(trainer.params, "input_representation", "center_only"),
-        pos_dim=getattr(trainer.params, "pos_dim", 3), aux_dim=getattr(trainer.params, "aux_dim", 4),
     ).to(trainer.device)
 
 
@@ -500,14 +498,13 @@ class DownstreamTrainer():
                 targets = self.build_regression_targets(reg, mask, target_segment_mask)
 
                 self.down_optimizer.zero_grad()
-                model_input = self._representation_input(grouped, inputdict)
                 if pretrain:
                     with torch.no_grad():
-                        feature = self._backbone_features(model_input)
-                    pred_dict = self.down_model(model_input, feature, pretrain=pretrain, padding_mask=mask)
+                        feature = self._backbone_features(grouped)
+                    pred_dict = self.down_model(grouped, feature, pretrain=pretrain, padding_mask=mask)
 
                 else:
-                    pred_dict = self.down_model(model_input, feature=None, padding_mask=mask)
+                    pred_dict = self.down_model(grouped, feature=None, padding_mask=mask)
 
                 pred = pred_dict['pred_regression']
                 outputs = {
@@ -809,9 +806,6 @@ class DownstreamTrainer():
         return self.down_optimizer.param_groups[0]["lr"]
 
 
-    def _representation_input(self, grouped, inputdict):
-        return representation_input(grouped, inputdict, self.params)
-
     def _validate_backbone_mode(self, pretrain):
         if hasattr(self, "backbone_options") and bool(pretrain) != uses_frozen_backbone(
             self.params, self.backbone_options,
@@ -836,13 +830,12 @@ class DownstreamTrainer():
         targets = self.build_regression_targets(reg, mask, target_segment_mask)
 
         self.down_optimizer.zero_grad()
-        model_input = self._representation_input(grouped, inputdict)
         if pretrain:
             with torch.no_grad():
-                feature = self._backbone_features(model_input)
-            pred_dict = self.down_model(model_input, feature, pretrain=pretrain, padding_mask=mask)
+                feature = self._backbone_features(grouped)
+            pred_dict = self.down_model(grouped, feature, pretrain=pretrain, padding_mask=mask)
         else:
-            pred_dict = self.down_model(model_input, feature=None, padding_mask=mask)
+            pred_dict = self.down_model(grouped, feature=None, padding_mask=mask)
 
         pred = pred_dict["pred_regression"]  # B x num_output_classes
 
@@ -1049,13 +1042,12 @@ class DownstreamTrainer():
                     if segment is not None:
                         segment = segment.to(self.device).bool()
                     targets = self.build_regression_targets(reg, mask, segment)
-                    model_input = self._representation_input(grouped, inputdict)
                     if pretrain:
-                        features = self._backbone_features(model_input)
-                        pred = self.down_model(model_input, features, pretrain=True,
+                        features = self._backbone_features(grouped)
+                        pred = self.down_model(grouped, features, pretrain=True,
                                                padding_mask=mask)["pred_regression"]
                     else:
-                        pred = self.down_model(model_input, feature=None, padding_mask=mask)["pred_regression"]
+                        pred = self.down_model(grouped, feature=None, padding_mask=mask)["pred_regression"]
                     if not torch.isfinite(pred[targets['target_valid']]).all():
                         raise RuntimeError("Validation produced nonfinite predictions for valid targets")
                     losses = masked_regression_loss(

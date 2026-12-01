@@ -44,11 +44,11 @@ historical checkpoints that require LoRA weights.
 | `data_root_test` | Validation/evaluation root (`*_test` trees). Onboarding training profiles use `CLAS12_VALIDATION_DATA_ROOT` when set; otherwise the training product's test trees. `*_evaluation` profiles use `CLAS12_EVAL_DATA_ROOT`, defaulting to the training product. Variables select existing populations; they do not split events. |
 | `stat_dir` | Loader/pretraining compatibility-stat directory; distinct from `regression_target_stats`. |
 | `input_layout` | `xyz` for three-column Cartesian centers; `etaphr` for eta/phi/r input; `exyz`/`eetaphr` for energy-plus-coordinate layouts. Select the stored column/coordinate convention, not the desired output layout. |
+| `coord_system` | `eta` (default), or `theta` for three-column `xyz` cluster centers. Use the same setting when training and evaluating an adapter. Frozen backbone metadata or a historical backbone catalog entry can supply the setting. |
 | `serialization`, `clas12_band_config` | Use `clas12_band_hilbert` and `calibrated12` for the standard cluster ordering. `radius` selects radial ordering; `none` disables the final serialization permutation. Changes affect the sequence seen by the model and must match the checkpoint contract. |
 | `embed_method`, `pe_method` | `pos_only` and `nerf` for center-only inputs. Must match a frozen checkpoint's embedding contract. |
 | `voxelize`, `space_filling_order` | Keep false in these downstream CLAS12 profiles. Select the CLAS12 ordering with `serialization`; inherited TPC options assume different input columns. |
-| `input_representation` | `center_only`, or regression's `clas12_pos_plus_aux_v1` for typed center/direction/length-or-pitch sidecars. Auxiliary mode requires matching data and checkpoint contracts; see the corresponding regression YAML variants. |
-| `pos_dim`, `aux_dim`, `aux_extra_feature` | Auxiliary representation: three center coordinates plus three local strip-direction components and `length`, `pitch` or `both`. Use `aux_dim: 4` for one scalar, 5 for both; `pos_dim: 3`. |
+| `input_representation` | `center_only` for CLAS12 clusters. |
 | `adapter_sample_mode` | Finding uses `track_legacy` as its **event-level** loader name; `event` is an equivalent alias. Regression uses `event_segment`; legacy track-level regression is disabled. |
 | `low_thr`, `high_thr` | Inclusive cluster-count bounds. Apply to the whole event for finding and each segment for regression. Starting values: 1–512 and 1–100 respectively. |
 | `max_tracks` | Event-level filter on the number of unique segmentation labels, including background when present. Distinct from the number of decoder queries. |
@@ -80,11 +80,6 @@ and keeps unobserved momentum components as NaN. Momentum is already **GeV/c**.
 COATJAVA cluster grouping is available through `clusters.reco_segment`.
 Stable source/event identities are retained in batches. Adapter branches add
 their own statistics, evaluation and comparison rules.
-
-The auxiliary representation requires row-aligned 11-column `geometry_context`
-sidecars. It projects strip direction into the local radial/tangential/z frame
-and appends length divided by 45.0, pitch divided by 0.10, or both. These scales
-and feature ordering are part of the checkpoint's input contract.
 
 The standard path performs full-event/full-segment training (`chunk_training:
 false`). Keep inherited grouping/chunk fields at the preset values unless

@@ -8,9 +8,10 @@ from fm4npp.models.rmsnorm import RMSNorm
 
 
 class MambaGPT(nn.Module):
-    def __init__(self, embed_dim=512, num_layers=12, d_state=64, d_conv=4, expand=2, klen=10, dropout = 0.2, embed_method='add', pe_method = 'nerf', pos_dim=3, aux_dim=4, *, block_kwargs=None, block_version="mamba2", output_dim=None):
+    def __init__(self, embed_dim=512, num_layers=12, d_state=64, d_conv=4, expand=2, klen=10, dropout = 0.2, embed_method='add', pe_method = 'nerf', *, block_kwargs=None, block_version="mamba2", output_dim=None):
         super().__init__()
-        assert embed_method in ['concat', 'add', 'pos_only', 'pos_plus_aux']
+        if embed_method not in {"concat", "add", "pos_only"}:
+            raise ValueError(f"Unknown embed_method: {embed_method}")
         self.embed_dim = embed_dim
         self.backbone_version = block_version
         
@@ -18,18 +19,9 @@ class MambaGPT(nn.Module):
             Embedder = EmbedderConcat
         elif embed_method == 'pos_only':
             Embedder = EmbedderPosOnly
-        elif embed_method == 'pos_plus_aux':
-            self.embedder = EmbedderPosPlusAux(
-                pe_method=pe_method,
-                embed_dim=embed_dim,
-                pos_dim=pos_dim,
-                aux_dim=aux_dim,
-                learnable_projection=False,
-            )
         else:
             Embedder = EmbedderAdd
-        if embed_method != 'pos_plus_aux':
-            self.embedder = Embedder(pe_method = pe_method, embed_dim = embed_dim, learnable_projection = False)
+        self.embedder = Embedder(pe_method=pe_method, embed_dim=embed_dim, learnable_projection=False)
         
         self.mamba_layers = nn.ModuleList(
             [nn.Sequential(RMSNorm(embed_dim), 
@@ -75,27 +67,19 @@ class MambaGPT(nn.Module):
 
 
 class Mamba1GPT(nn.Module):
-    def __init__(self, embed_dim=512, num_layers=12, d_state=64, d_conv=4, expand=2, klen=10, dropout = 0.2, embed_method='add', pe_method = 'nerf', pos_dim=3, aux_dim=4, *, block_kwargs=None):
+    def __init__(self, embed_dim=512, num_layers=12, d_state=64, d_conv=4, expand=2, klen=10, dropout = 0.2, embed_method='add', pe_method = 'nerf', *, block_kwargs=None):
         super().__init__()
-        assert embed_method in ['concat', 'add', 'pos_only', 'pos_plus_aux']
+        if embed_method not in {"concat", "add", "pos_only"}:
+            raise ValueError(f"Unknown embed_method: {embed_method}")
         self.embed_dim = embed_dim
         self.backbone_version = "mamba1"
         if embed_method == 'concat':
             Embedder = EmbedderConcat
         elif embed_method == 'pos_only':
             Embedder = EmbedderPosOnly
-        elif embed_method == 'pos_plus_aux':
-            self.embedder = EmbedderPosPlusAux(
-                pe_method=pe_method,
-                embed_dim=embed_dim,
-                pos_dim=pos_dim,
-                aux_dim=aux_dim,
-                learnable_projection=False,
-            )
         else:
             Embedder = EmbedderAdd
-        if embed_method != 'pos_plus_aux':
-            self.embedder = Embedder(pe_method = pe_method, embed_dim = embed_dim, learnable_projection = False)
+        self.embedder = Embedder(pe_method=pe_method, embed_dim=embed_dim, learnable_projection=False)
         self.mamba_layers = nn.ModuleList(
             [nn.Sequential(RMSNorm(embed_dim), 
                            build_mamba_block("mamba1", d_model=embed_dim, d_state=d_state,
@@ -140,7 +124,7 @@ class Mamba3GPT(MambaGPT):
 
     def __init__(self, embed_dim=512, num_layers=12, d_state=128, d_conv=4,
                  expand=2, klen=10, dropout=0.2, embed_method="add",
-                 pe_method="nerf", pos_dim=3, aux_dim=4, *, block_kwargs=None, output_dim=None):
+                 pe_method="nerf", *, block_kwargs=None, output_dim=None):
         super().__init__(embed_dim, num_layers, d_state, d_conv, expand, klen,
-                         dropout, embed_method, pe_method, pos_dim, aux_dim,
+                         dropout, embed_method, pe_method,
                          block_version="mamba3", block_kwargs=block_kwargs, output_dim=output_dim)

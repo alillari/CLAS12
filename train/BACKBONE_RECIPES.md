@@ -41,9 +41,7 @@ Full-precision values for all tiers are in
 The maintained [v6_02 sweep](../scripts/configs/mamba_v602_sweep.yaml) uses the
 same principal optimizer settings but a flat 100k-update budget for all widths;
 the Chinchilla table above uses width-dependent budgets. Select the intended
-YAML explicitly. Auxiliary length/pitch inputs have their own maintained
-[v7 length](../scripts/configs/mamba_v701_aux_sweep.yaml) and
-[v7 pitch](../scripts/configs/mamba_v701_pitch_sweep.yaml) sweeps.
+YAML explicitly.
 
 ## Inputs, targets and block-family choices
 
@@ -64,7 +62,6 @@ recipe. Checkpoints record this policy and loaders reject a mismatch. See the
 | Mamba2 | `backbone_version: mamba2`; match width/state/conv/expand and choose valid `headdim`, `ngroups`, `chunk_size`. Use the fused CUDA path for training. |
 | Mamba3 | `backbone_version: mamba3`, SISO; no convolution. Specify state/expand/head/group/chunk/rotary options. Blocks execute BF16 internally with FP32 parameters/output. |
 | Transformer | `backbone_version: transformer`; specify head count and independent NoPE/RoPE settings. See [Transformer support](TRANSFORMER_SUPPORT.md). |
-| Center + geometry | `embed_method: pos_plus_aux`, `pos_dim: 3`, `aux_dim: 4`, with aligned geometry sidecars and the length or pitch recipe. Match downstream input representation and auxiliary feature choice. |
 
 For a width-512/depth-12/state-16/k1 run, start with
 `scale_w512_d12_chinchilla` and retain actual batch 64, 200k updates, 20k warmup

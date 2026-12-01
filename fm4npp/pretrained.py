@@ -21,13 +21,13 @@ DEFAULT_CATALOG = Path(__file__).resolve().parents[1] / "scripts/configs/pretrai
 BLOCK_KEYS = ("d_state", "d_conv", "expand", "headdim", "ngroups", "chunk_size",
               "use_mem_eff_path", "rope_fraction", "is_mimo", "is_outproj_norm")
 MODEL_KEYS = ("backbone_version", "embed_dim", "num_layers_backbone", "klen",
-              "backbone_output_dim", "embed_method", "pe_method", "pos_dim", "aux_dim",
+              "backbone_output_dim", "embed_method", "pe_method",
               "dropout", "num_heads_backbone", "backbone_sequence_encoding",
               "backbone_rope_theta", "backbone_mlp_ratio", "mlp_ratio", "window_size",
               "seq_len", "proj_dim", *BLOCK_KEYS)
-INPUT_KEYS = ("input_layout", "input_representation", "serialization", "clas12_band_config",
+INPUT_KEYS = ("coord_system", "input_layout", "input_representation", "serialization", "clas12_band_config",
               "hilbert_angular_grid", "use_sincos_target", "voxelize", "space_filling_order",
-              "space_filling_curve", "order", "rep_aaai", "nexttoken", "aux_extra_feature")
+              "space_filling_curve", "order", "rep_aaai", "nexttoken")
 CONFIG_KEYS = frozenset((*MODEL_KEYS, *INPUT_KEYS))
 FAMILY_BLOCK_KEYS = {
     "mamba1": {"d_state", "d_conv", "expand"},
@@ -68,7 +68,9 @@ def _clear_unused_block_options(params, config):
 
 
 def _config(values):
-    result = dict(values or {})
+    # These fields were emitted by historical center-only checkpoints too.
+    result = {key: val for key, val in (values or {}).items()
+              if key not in {"pos_dim", "aux_dim", "aux_extra_feature"}}
     if "mambaversion" in result:
         result.setdefault("backbone_version", result.pop("mambaversion"))
     for key in BLOCK_KEYS:
@@ -212,6 +214,8 @@ def resolve_backbone(selection, *, catalog=None, root=None, fallback=None):
         if isinstance(config[key], bool) or int(config[key]) != config[key] or int(config[key]) <= 0:
             raise ValueError(f"Backbone {key} must be a positive integer")
         config[key] = int(config[key])
+    if config.get("coord_system", "eta") not in ("eta", "theta"):
+        raise ValueError("Backbone coord_system must be 'eta' or 'theta'")
     if "use_sincos_target" in config and not isinstance(config["use_sincos_target"], bool):
         raise ValueError("use_sincos_target must be a boolean")
     from fm4npp.models.mamba_config import backbone_version
@@ -291,6 +295,7 @@ def export_backbone_config(params, model):
     result = dict(model._backbone_config)
     values = _mapping(params)
     result.update({key: values[key] for key in INPUT_KEYS if key in values})
+    result.setdefault("coord_system", "eta")
     return result
 
 

@@ -71,6 +71,20 @@ class DownstreamHDF5Test(unittest.TestCase):
 
 
 
+    def test_v2_downstream_preserves_format_and_targets(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            publish_fixture(root, {"train": [[event()]]}, cluster_format="cvt-clusters-h5-v2")
+            legacy = dataset(self.root)
+            current = dataset(root)
+            self.assertEqual(legacy.hdf5_source.contract["format"], "cvt-clusters-h5-v1")
+            self.assertEqual(current.hdf5_source.contract["format"], "cvt-clusters-h5-v2")
+            actual, expected = current[0], legacy[0]
+            for key in ("points", "target", "reg_target", "noise_target", "source_id", "original_ordinal"):
+                torch.testing.assert_close(actual[key], expected[key], equal_nan=True)
+            current.hdf5_source.close()
+            legacy.hdf5_source.close()
+
     def test_invalid_owner_join_fails_instead_of_using_a_row_number(self):
         row = event()
         row["particles/tid"] = np.array([7, 99])

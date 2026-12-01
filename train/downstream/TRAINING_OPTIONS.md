@@ -38,7 +38,7 @@ historical checkpoints that require LoRA weights.
 
 | YAML option | Effect / supported choice |
 | --- | --- |
-| `reader_type` | `ragged_mmap` (default), or `hdf5` for the published `cvt-clusters-h5-v1` manifest. HDF5 uses named fields directly without exporting sidecars. |
+| `reader_type` | `ragged_mmap` (default), or `hdf5` for a published CVT cluster manifest (`cvt-clusters-h5-v1` or `cvt-clusters-h5-v2`). HDF5 uses named fields directly without exporting sidecars. |
 | `train_split`, `validation_split`, `test_split` | HDF5 defaults to `train`, `validation`, `test`. Legacy defaults remain `pretrain`, `test`, `test`. |
 | `data_root` | Training RaggedMmap root (`*_pretrain` trees). `data_root_train` is compatibility metadata in this loader. |
 | `data_root_test` | Validation/evaluation root (`*_test` trees). Onboarding training profiles use `CLAS12_VALIDATION_DATA_ROOT` when set; otherwise the training product's test trees. `*_evaluation` profiles use `CLAS12_EVAL_DATA_ROOT`, defaulting to the training product. Variables select existing populations; they do not split events. |

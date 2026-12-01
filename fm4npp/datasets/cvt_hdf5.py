@@ -1,4 +1,4 @@
-"""Event access for the published cvt-clusters-h5-v1 skim.
+"""Event access for the published CVT cluster skims.
 
 Follows the skim's standalone reader contract. Fields are selected by name and
 each ragged collection uses its own event offsets. No training targets or
@@ -16,6 +16,9 @@ import h5py
 import numpy as np
 
 
+CLUSTER_FORMATS = {"cvt-clusters-h5-v1", "cvt-clusters-h5-v2"}
+
+
 class CVTClusterEvents:
     """Index one split in manifest order, with bounded, process-local file handles."""
 
@@ -26,8 +29,9 @@ class CVTClusterEvents:
         if self.max_open < 1:
             raise ValueError("max_open must be positive")
         manifest = json.loads((self.root / "manifest.json").read_text())
-        if manifest["format"] != "cvt-clusters-h5-v1" or manifest["status"] != "complete":
-            raise ValueError(f"Expected a published cvt-clusters-h5-v1 manifest at {self.root}")
+        self.format = manifest["format"]
+        if self.format not in CLUSTER_FORMATS or manifest["status"] != "complete":
+            raise ValueError(f"Expected a published CVT cluster manifest (v1 or v2) at {self.root}")
         self.plan_id = manifest["plan_id"]
         if split not in manifest["splits"]:
             raise ValueError(f"Split {split!r} is absent from {self.root}/manifest.json")
@@ -66,7 +70,7 @@ class CVTClusterEvents:
             file = h5py.File(self.root / path, "r")
             attrs = file.attrs
             if (
-                attrs.get("format") != "cvt-clusters-h5-v1"
+                attrs.get("format") != self.format
                 or attrs.get("complete") != 1
                 or attrs.get("plan_id") != self.plan_id
                 or attrs.get("part_key") != path

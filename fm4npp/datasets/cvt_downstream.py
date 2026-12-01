@@ -64,7 +64,7 @@ class CVTDownstreamSource:
 
     @property
     def contract(self):
-        result = {"format": "cvt-clusters-h5-v1", "plan_id": self.reader.plan_id,
+        result = {"format": self.reader.format, "plan_id": self.reader.plan_id,
                   "split": self.reader.split, "noise_policy": NOISE_POLICY,
                   "momentum_unit": "GeV/c", "target": "observed_direct_primary_momentum"}
         if self.apply_primary_track_cut:

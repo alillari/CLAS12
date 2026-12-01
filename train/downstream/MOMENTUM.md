@@ -139,7 +139,7 @@ declared auxiliary layout for its conventional entrance comparison. In that
 product, MC momentum targets are in MeV and auxiliary reconstruction momentum
 is in GeV; the analysis scales are 0.001 and 1.0 respectively.
 
-The `cvt-clusters-h5-v1` product stores momentum targets in GeV/c and supplies
+Published CVT cluster HDF5 products (v1 and v2) store momentum targets in GeV/c and supply
 the conventional reference through its HDF5 reader. Its evaluator uses scale 1
 and requires saved GeV/c checkpoint evidence; the legacy mmap scale does not
 apply. Evaluation uses entrance truth/output directly. The CVT reference

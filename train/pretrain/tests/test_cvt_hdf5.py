@@ -70,7 +70,7 @@ def loaders_params(root, workers=0):
 
 
 class HDF5PretrainingTest(unittest.TestCase):
-    def test_grid_choice_preserves_full_event_targets_and_auxiliary_rows(self):
+    def test_grid_choice_preserves_full_event_targets(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             radii = np.repeat([6.8, 9.3, 12.2, 16.], 24)
@@ -78,15 +78,11 @@ class HDF5PretrainingTest(unittest.TestCase):
             row = event(96, 0)
             row['clusters/xyz'] = np.column_stack((radii * np.cos(phi), radii * np.sin(phi), np.arange(96) / 10)).astype('f4')
             row['clusters/primary_segment'] = np.arange(96, dtype=np.int32)
-            row['clusters/direction'] = np.tile(np.array([1., 0., 0.], dtype='f4'), (96, 1))
-            row['clusters/length'] = np.arange(96, dtype='f4') / 3
-            row['clusters/pitch'] = np.full(96, .1, dtype='f4')
             publish_fixture(root, {'train': [[row]], 'validation': [[row]]})
             results = []
             for grid in ('legacy_v1', 'unit_v2'):
                 p = loaders_params(root)
                 p.hilbert_angular_grid = grid
-                p.use_aux_features = True
                 train, _, valid, _ = get_data_loader(p, False)
                 results.append(train.dataset[0])
                 self.assertEqual(len(results[-1][0]), 96)
@@ -97,6 +93,16 @@ class HDF5PretrainingTest(unittest.TestCase):
             self.assertFalse(torch.equal(results[0][1], results[1][1]))
             for a, b in zip(results[0], results[1]):
                 torch.testing.assert_close(a[results[0][1].argsort()], b[results[1][1].argsort()], rtol=0, atol=0)
+
+    def test_retired_mmap_paths_fail_before_reading(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "mmap_canonical_loose_truthseg_event_v7_01"
+            alias = Path(tmp) / "dataset_alias"
+            alias.symlink_to(root, target_is_directory=True)
+            for reader in ("ragged_mmap", "ragged_npy"):
+                for path in (root, alias):
+                    with self.subTest(reader=reader, path=path), self.assertRaisesRegex(ValueError, r"v7\.01"):
+                        TPCBatchDataset(path, reader_type=reader)
 
     def test_legacy_readers_keep_their_splits_and_cap(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -212,10 +218,7 @@ class HDF5PretrainingTest(unittest.TestCase):
     @unittest.skipUnless(os.getenv("CVT_HDF5_PILOT"), "set CVT_HDF5_PILOT to a published pilot root")
     def test_real_events_match_mmap_and_train(self):
         pilot_root = Path(os.environ["CVT_HDF5_PILOT"])
-        paths = [
-            "clusters/" + key
-            for key in ("xyz", "primary_segment", "endpoints", "direction", "length", "pitch")
-        ]
+        paths = ("clusters/xyz", "clusters/primary_segment")
         with CVTClusterEvents(pilot_root, "pilot") as pilot:
             lengths = pilot.event_lengths("clusters")
             ids = [0, int(lengths.argmin()), int(lengths.argmax()), len(pilot) - 1]
@@ -234,39 +237,31 @@ class HDF5PretrainingTest(unittest.TestCase):
                 "features": [r[paths[0]] for r in rows],
                 "seg_target": [r[paths[1]].astype(np.int64) for r in rows],
                 "reg_target": [np.full((len(r[paths[0]]), 3), np.nan, dtype=np.float32) for r in rows],
-                "cluster_geometry_context_target": [
-                    np.column_stack([r[p] for p in paths[2:]]) for r in rows
-                ],
             }.items():
                 RaggedMmap.from_lists(root / (key + "_pretrain"), values)
 
-            for extra in (None, "length", "pitch", "both"):
-                opts = dict(use_aux_features=extra is not None, aux_extra_feature=extra or "length")
-                legacy = TPCBatchDataset(root, num_pred_points=1, **opts)
-                self.assertEqual(len(legacy), 0)  # Historical 50-cluster ceiling.
-                legacy.filter_data(1, np.inf)  # Compare the same events in the legacy transforms.
-                reference = MyCollator()([legacy[i] for i in range(len(rows))])
-                p = loaders_params(root, workers=2)
-                p.use_aux_features = extra is not None
-                p.aux_extra_feature = extra or "length"
-                train, _, valid, _ = get_data_loader(p, distributed=False)
-                batch = MyCollator()([train.dataset[i] for i in range(3)] + [valid.dataset[0]])
-                for actual, expected in zip(batch, reference):
-                    torch.testing.assert_close(actual, expected, atol=0, rtol=0)
-                x, _, target = next(iter(train))
-                model = TransformerGPT(
-                    embed_dim=32,
-                    num_layers=1,
-                    num_heads=4,
-                    klen=1,
-                    embed_method="pos_plus_aux" if extra else "pos_only",
-                    aux_dim=x.shape[-1] - 3,
-                    dropout=0,
-                )
-                mask = target != -100
-                loss = (model(x)[mask] - target[mask]).square().mean()
-                loss.backward()
-                self.assertTrue(torch.isfinite(loss))
-                self.assertTrue(
-                    all(p.grad is None or torch.isfinite(p.grad).all() for p in model.parameters())
-                )
+            legacy = TPCBatchDataset(root, num_pred_points=1)
+            self.assertEqual(len(legacy), 0)  # Historical 50-cluster ceiling.
+            legacy.filter_data(1, np.inf)  # Compare the same events in the legacy transforms.
+            reference = MyCollator()([legacy[i] for i in range(len(rows))])
+            p = loaders_params(root, workers=2)
+            train, _, valid, _ = get_data_loader(p, distributed=False)
+            batch = MyCollator()([train.dataset[i] for i in range(3)] + [valid.dataset[0]])
+            for actual, expected in zip(batch, reference):
+                torch.testing.assert_close(actual, expected, atol=0, rtol=0)
+            x, _, target = next(iter(train))
+            model = TransformerGPT(
+                embed_dim=32,
+                num_layers=1,
+                num_heads=4,
+                klen=1,
+                embed_method="pos_only",
+                dropout=0,
+            )
+            mask = target != -100
+            loss = (model(x)[mask] - target[mask]).square().mean()
+            loss.backward()
+            self.assertTrue(torch.isfinite(loss))
+            self.assertTrue(
+                all(p.grad is None or torch.isfinite(p.grad).all() for p in model.parameters())
+            )

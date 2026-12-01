@@ -84,7 +84,8 @@ in [the upstream Triton issue](https://github.com/triton-lang/triton/issues/1033
 
 For HDF5, see
 [data representation and sample selection](train/downstream/TRAINING_OPTIONS.md#data-representation-and-sample-selection).
-The legacy downstream recipes read a CLAS12 v6 event-product RaggedMmap root:
+Use the CLAS12 v6.02 event product for new RaggedMmap runs. The named v7.01
+mmap product is retired. A v6.02 root has the following layout.
 
 ```text
 data_root/

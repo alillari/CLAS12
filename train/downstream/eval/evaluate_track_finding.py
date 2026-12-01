@@ -43,7 +43,6 @@ from train.downstream.track_finding_contract import (
     finding_evaluation_metadata, finding_eligibility_columns, validate_track_finding_modes,
 )
 from track_finding_trainer import DownstreamTrainer  # noqa: E402
-from train.downstream.input_representation import representation_input
 
 
 ENV_DEFAULT_RE = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*)(?::-(.*?))?\}")
@@ -425,9 +424,8 @@ def run_threshold_sweep(
             batch_size, channels = grouped.size(0), grouped.size(-1)
             grouped = grouped.reshape(batch_size, -1, channels)
             valid_mask = grouped[..., 0] != -100
-            model_input = representation_input(grouped, batch, trainer.params)
             pred_dict = trainer.predict_batch(
-                model_input, valid_mask, pretrain=analysis["use_pretrained_backbone"],
+                grouped, valid_mask, pretrain=analysis["use_pretrained_backbone"],
             )
             outputs = {
                 "pred_probs": pred_dict["class_probs"],
@@ -683,8 +681,7 @@ def main() -> None:
                 b, c = grouped.size(0), grouped.size(-1)
                 grouped = grouped.reshape(b, -1, c)
                 valid_mask = grouped[..., 0] != -100
-                model_input = representation_input(grouped, batch, trainer.params)
-                pred_dict = trainer.predict_batch(model_input, valid_mask, pretrain=use_pretrained)
+                pred_dict = trainer.predict_batch(grouped, valid_mask, pretrain=use_pretrained)
                 outputs = {
                     "pred_probs": pred_dict["class_probs"],
                     "pred_masks": pred_dict["mask_probs"].permute(0, 2, 1),

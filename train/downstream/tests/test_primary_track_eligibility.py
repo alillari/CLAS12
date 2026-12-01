@@ -126,7 +126,7 @@ class PrimaryTrackEligibilityTest(unittest.TestCase):
             for storage, reader in ((hdf, 'hdf5'), (ragged, 'ragged_mmap')):
                 kwargs = dict(split='train', reader_type=reader, normalize=False, voxelize=False,
                               return_dict=True, compute_neighbors=False, apply_primary_track_cut=True,
-                              input_representation='clas12_pos_plus_aux_v1', return_coatjava_seg_pred=True)
+                              return_coatjava_seg_pred=True)
                 ds = TPCBatchDataset(storage, **kwargs)
                 self.assertEqual(finding_evaluation_metadata(ds)['track_eligibility_contract'],
                                  primary_track_eligibility_contract())
@@ -142,8 +142,10 @@ class PrimaryTrackEligibilityTest(unittest.TestCase):
                 chunked = TPCBatchDataset(storage, train=False, chunk_training=True, len_chunk=2, **kwargs)
                 saw_long_track = False
                 for i in range(len(chunked)):
-                    part = chunked[i]; ids = part['token_context'][:, 3].numpy()
-                    expected = np.where((ids >= 3) & (ids < 7), 35, -1)
+                    part = chunked[i]
+                    matches = (part['points'][:, None] == item['points'][None, :]).all(-1)
+                    self.assertTrue((matches.sum(-1) == 1).all())
+                    expected = item['target'][matches.long().argmax(-1)].numpy()
                     np.testing.assert_array_equal(part['target'].numpy(), expected)
                     np.testing.assert_array_equal(part['noise_target'].numpy(), expected < 0)
                     saw_long_track |= bool(np.any(expected == 35))

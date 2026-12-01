@@ -22,9 +22,9 @@ from fm4npp.utils import YParams
 RECIPE = Path(__file__).resolve().parents[3] / "scripts/configs/mamba_chinchilla_sweep.yaml"
 
 
-def publish_fixture(root, splits):
-    """Write small v1 parts. Each event maps HDF5 column paths to their rows."""
-    manifest = dict(format="cvt-clusters-h5-v1", status="complete", plan_id="fixture", splits={})
+def publish_fixture(root, splits, *, cluster_format="cvt-clusters-h5-v1"):
+    """Write small cluster parts. Each event maps HDF5 column paths to its rows."""
+    manifest = dict(format=cluster_format, status="complete", plan_id="fixture", splits={})
     for split, shards in splits.items():
         parts = manifest["splits"][split] = []
         (root / split).mkdir()
@@ -196,6 +196,24 @@ class HDF5PretrainingTest(unittest.TestCase):
                 root, reader_type="hdf5", limit_data=True, limit_size=2, data_fraction=0.5
             )
             self.assertEqual(len(subset), 1)
+
+    def test_v2_pretraining_reads_matching_shards(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            publish_fixture(
+                root, {"train": [[event(5, 3)]], "validation": [[event(4, 8)]]},
+                cluster_format="cvt-clusters-h5-v2",
+            )
+            validation = get_val_loader(loaders_params(root), distributed=False)
+            points, labels, _ = next(iter(validation))
+            self.assertEqual(points.shape, (1, 4, 3))
+            self.assertEqual(labels.tolist(), [[8, 8, 8, 8]])
+
+            with h5py.File(root / "train/part-0000.h5", "r+") as part:
+                part.attrs["format"] = "cvt-clusters-h5-v1"
+            with CVTClusterEvents(root, "train") as reader:
+                with self.assertRaisesRegex(ValueError, "does not match the published manifest"):
+                    reader.read(0, ["clusters.xyz"])
 
     def test_refuses_missing_split_unpublished_or_foreign_parts(self):
         with tempfile.TemporaryDirectory() as tmp:

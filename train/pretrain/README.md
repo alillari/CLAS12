@@ -46,7 +46,7 @@ Their required split trees are `features_{pretrain,test}` and `seg_target_{pretr
 validation, so reserve separate source events for final downstream evaluation.
 Use v6.02 with `reader_type: ragged_mmap` for new mmap runs. The named v7.01
 mmap product is retired. The legacy values/offsets reader remains available as
-`ragged_npy`. Auxiliary geometry requires HDF5.
+`ragged_npy`.
 
 For the background-merged HDF5 skim, point `CLAS12_PRETRAIN_DATA` at the
 published directory containing `manifest.json` and run the command below with
@@ -57,9 +57,8 @@ cut or 10-million-event limit in this profile. Longer events increase the
 cost of the pairwise neighbor calculation. Measure batch size on your hardware.
 
 Other pretraining profiles can opt in with `reader_type: hdf5` and
-`limit_data: false`. The usual geometry options read direction, length and
-pitch from cluster rows. The reader opens shards lazily in each worker and
-only reads the requested fields. `CVTClusterEvents.read(i, fields)` in
+`limit_data: false`. The reader opens shards lazily in each worker and
+reads the requested fields. `CVTClusterEvents.read(i, fields)` in
 `fm4npp.datasets.cvt_hdf5` also accepts event, particle and native reco
 fields, sliced with each collection's own offsets. The loader requires h5py.
 
@@ -129,10 +128,7 @@ missing metadata for historical checkpoints, including Mike's campaign 5.
 
 For legacy checkpoints selected by an explicit path, use matching family, width, depth,
 state, convolution/expand settings where applicable, `klen`, positional encoding
-and input representation. For supported four-column auxiliary inputs, match
-the length/pitch choice and use the regression `clas12_pos_plus_aux_v1` feature
-contract. Auxiliary support is specific to each downstream path; inspect its
-[training options](../downstream/TRAINING_OPTIONS.md).
+and input representation.
 
 Select `backbone_version: mamba2` or `mamba3` only with valid family options;
 Mamba3 currently supports SISO. Downstream `adapter_version` independently

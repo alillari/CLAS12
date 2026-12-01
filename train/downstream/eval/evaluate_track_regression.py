@@ -2070,16 +2070,15 @@ def main():
             points = points.reshape(batch_size, -1, channels)
             mask = points[..., 0] != -100
             regression = batch["reg_target"].to(trainer.device)
-            model_input = trainer._representation_input(points, batch)
 
             if use_pretrained:
-                features = trainer._backbone_features(model_input)
+                features = trainer._backbone_features(points)
                 prediction = trainer.down_model(
-                    model_input, features, pretrain=True, padding_mask=mask
+                    points, features, pretrain=True, padding_mask=mask
                 )["pred_regression"]
             else:
                 prediction = trainer.down_model(
-                    model_input, feature=None, padding_mask=mask
+                    points, feature=None, padding_mask=mask
                 )["pred_regression"]
 
             target_segment_mask = batch.get("target_segment_mask")

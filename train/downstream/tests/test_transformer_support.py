@@ -115,7 +115,7 @@ class TransformerSemanticsTest(unittest.TestCase):
                                         for p in model.parameters()))
 
     def test_backbone_infers_padding_and_supports_all_token_embeddings(self):
-        for method, channels in (("pos_only", 3), ("pos_plus_aux", 7), ("add", 4), ("concat", 4)):
+        for method, channels in (("pos_only", 3), ("add", 4), ("concat", 4)):
             for encoding in ("none", "rope"):
                 model = build_backbone(config(encoding, embed_method=method)).eval()
                 x = torch.rand(2, 5, channels)
@@ -162,6 +162,24 @@ class TransformerCheckpointTest(unittest.TestCase):
                 unnamed = {k: v for k, v in saved.items() if not k.endswith("_architecture")}
                 with self.assertRaisesRegex(ValueError, "require architecture metadata"):
                     validate_checkpoint_architecture(unnamed, clone, kind)
+
+    def test_center_checkpoint_loads_with_legacy_embedding_dimensions(self):
+        model = build_backbone(config())
+        saved = copy.deepcopy(self.payload(model, "backbone"))
+        embedding = saved["backbone_architecture"]["input_embedding"]
+        embedding.update(pos_dim=3, aux_dim=4)
+        saved["backbone_config"] = {**model._backbone_config, "pos_dim": 3, "aux_dim": 4}
+        from fm4npp.pretrained import checkpoint_config
+
+        validate_checkpoint_architecture(saved, model, "backbone")
+        model.load_state_dict(saved["model_state"], strict=True)
+        self.assertEqual(checkpoint_config(saved)["embed_method"], "pos_only")
+        adapter = head()
+        payload = {**self.payload(adapter, "adapter"), "backbone_architecture": saved["backbone_architecture"]}
+        validate_checkpoint_architecture(payload, adapter, "adapter", backbone=model)
+        embedding["embed_method"] = "pos_plus_aux"
+        with self.assertRaisesRegex(ValueError, "architecture does not match"):
+            validate_checkpoint_architecture(saved, model, "backbone")
 
     def test_other_same_shape_settings_and_frozen_backbone_are_checked(self):
         model = build_backbone(config())
@@ -233,26 +251,25 @@ class TransformerTransferTest(unittest.TestCase):
                             clone(x, features, padding_mask=mask, pretrain=pretrain)[key],
                             model(x, features, padding_mask=mask, pretrain=pretrain)[key])
 
-    def test_auxiliary_tokens_and_masked_values_do_not_leak_into_valid_outputs(self):
+    def test_masked_values_do_not_leak_into_valid_outputs(self):
         for encoding in ("none", "rope"):
-            for aux_dim in (4, 5):
-                x = torch.rand(2, 7, 3 + aux_dim)
-                mask = torch.ones(2, 7, dtype=torch.bool)
-                mask[:, -2:] = False
-                altered = x.clone()
-                altered[~mask] = float("nan")
-                for cls, key in ((MambaHead, "pred_logits"),
-                                 (MambaTrackRegressionHead, "pred_regression"),
-                                 (MambaAttentionHead, "class_probs")):
-                    model = head(cls, encoding, embed_method="pos_plus_aux", aux_dim=aux_dim).eval()
-                    first = model(x, padding_mask=mask)[key]
-                    second = model(altered, padding_mask=mask)[key]
-                    if cls is MambaHead:
-                        first, second = first[mask], second[mask]
-                    torch.testing.assert_close(first, second)
-                    second.square().sum().backward()
-                    self.assertTrue(all(p.grad is None or torch.isfinite(p.grad).all()
-                                        for p in model.parameters()))
+            x = torch.rand(2, 7, 3)
+            mask = torch.ones(2, 7, dtype=torch.bool)
+            mask[:, -2:] = False
+            altered = x.clone()
+            altered[~mask] = float("nan")
+            for cls, key in ((MambaHead, "pred_logits"),
+                             (MambaTrackRegressionHead, "pred_regression"),
+                             (MambaAttentionHead, "class_probs")):
+                model = head(cls, encoding).eval()
+                first = model(x, padding_mask=mask)[key]
+                second = model(altered, padding_mask=mask)[key]
+                if cls is MambaHead:
+                    first, second = first[mask], second[mask]
+                torch.testing.assert_close(first, second)
+                second.square().sum().backward()
+                self.assertTrue(all(p.grad is None or torch.isfinite(p.grad).all()
+                                    for p in model.parameters()))
 
     def test_backbone_and_adapter_families_are_independent(self):
         with patch("fm4npp.models.mamba2.RMSNormGated", None):
@@ -315,32 +332,31 @@ class TransformerTransferTest(unittest.TestCase):
 
 
 class TransformerPretrainingTest(unittest.TestCase):
-    def test_trainer_train_validate_and_optimizer_resume_for_center_and_aux(self):
+    def test_trainer_train_validate_and_optimizer_resume(self):
         from train.pretrain.tests.test_mamba_integration import make_trainer
         for encoding in ("none", "rope"):
-            for method in ("pos_only", "pos_plus_aux"):
-                with self.subTest(encoding=encoding, method=method), tempfile.TemporaryDirectory() as directory:
-                    kwargs = dict(backbone_sequence_encoding=encoding, embed_method=method,
-                                  use_mup=True, mup_base_width=128, max_val_batches=1)
-                    trainer = make_trainer(directory, "transformer", **kwargs)
-                    trainer.train_one_epoch()
-                    self.assertTrue(torch.isfinite(trainer.logs["val_loss"]).all())
-                    saved = copy.deepcopy(trainer.model.state_dict())
-                    optimizer = copy.deepcopy(trainer.optimizer.state_dict())
-                    resumed = make_trainer(directory, "transformer", **kwargs)
-                    self.assertEqual(resumed.iters, trainer.iters)
-                    self.assertEqual(resumed.scheduler.state_dict(), trainer.scheduler.state_dict())
-                    for name, tensor in resumed.model.state_dict().items():
-                        torch.testing.assert_close(tensor, saved[name], rtol=0, atol=0)
-                    for key, state in resumed.optimizer.state_dict()["state"].items():
-                        for item, value in state.items():
-                            # Checkpoint mapping can move AdamW's scalar step counter to CUDA.
-                            torch.testing.assert_close(
-                                value, optimizer["state"][key][item], rtol=0, atol=0,
-                                check_device=item != "step",
-                            )
-                    resumed.train_one_epoch()
-                    self.assertEqual(resumed.iters, 2)
+            with self.subTest(encoding=encoding), tempfile.TemporaryDirectory() as directory:
+                kwargs = dict(backbone_sequence_encoding=encoding, embed_method="pos_only",
+                              use_mup=True, mup_base_width=128, max_val_batches=1)
+                trainer = make_trainer(directory, "transformer", **kwargs)
+                trainer.train_one_epoch()
+                self.assertTrue(torch.isfinite(trainer.logs["val_loss"]).all())
+                saved = copy.deepcopy(trainer.model.state_dict())
+                optimizer = copy.deepcopy(trainer.optimizer.state_dict())
+                resumed = make_trainer(directory, "transformer", **kwargs)
+                self.assertEqual(resumed.iters, trainer.iters)
+                self.assertEqual(resumed.scheduler.state_dict(), trainer.scheduler.state_dict())
+                for name, tensor in resumed.model.state_dict().items():
+                    torch.testing.assert_close(tensor, saved[name], rtol=0, atol=0)
+                for key, state in resumed.optimizer.state_dict()["state"].items():
+                    for item, value in state.items():
+                        # Checkpoint mapping can move AdamW's scalar step counter to CUDA.
+                        torch.testing.assert_close(
+                            value, optimizer["state"][key][item], rtol=0, atol=0,
+                            check_device=item != "step",
+                        )
+                resumed.train_one_epoch()
+                self.assertEqual(resumed.iters, 2)
 
 
 @unittest.skipUnless(torch.cuda.is_available(), "CUDA is optional; CPU tests cover transformer semantics")

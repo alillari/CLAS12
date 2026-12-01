@@ -21,13 +21,13 @@ DEFAULT_CATALOG = Path(__file__).resolve().parents[1] / "scripts/configs/pretrai
 BLOCK_KEYS = ("d_state", "d_conv", "expand", "headdim", "ngroups", "chunk_size",
               "use_mem_eff_path", "rope_fraction", "is_mimo", "is_outproj_norm")
 MODEL_KEYS = ("backbone_version", "embed_dim", "num_layers_backbone", "klen",
-              "backbone_output_dim", "embed_method", "pe_method", "pos_dim", "aux_dim",
+              "backbone_output_dim", "embed_method", "pe_method",
               "dropout", "num_heads_backbone", "backbone_sequence_encoding",
               "backbone_rope_theta", "backbone_mlp_ratio", "mlp_ratio", "window_size",
               "seq_len", "proj_dim", *BLOCK_KEYS)
 INPUT_KEYS = ("input_layout", "input_representation", "serialization", "clas12_band_config",
               "hilbert_angular_grid", "use_sincos_target", "voxelize", "space_filling_order",
-              "space_filling_curve", "order", "rep_aaai", "nexttoken", "aux_extra_feature")
+              "space_filling_curve", "order", "rep_aaai", "nexttoken")
 CONFIG_KEYS = frozenset((*MODEL_KEYS, *INPUT_KEYS))
 FAMILY_BLOCK_KEYS = {
     "mamba1": {"d_state", "d_conv", "expand"},
@@ -68,7 +68,9 @@ def _clear_unused_block_options(params, config):
 
 
 def _config(values):
-    result = dict(values or {})
+    # These fields were emitted by historical center-only checkpoints too.
+    result = {key: val for key, val in (values or {}).items()
+              if key not in {"pos_dim", "aux_dim", "aux_extra_feature"}}
     if "mambaversion" in result:
         result.setdefault("backbone_version", result.pop("mambaversion"))
     for key in BLOCK_KEYS:

@@ -197,7 +197,6 @@ class ValidationLossTrainingTest(unittest.TestCase):
             trainer = self.trainer(tmp)
             trainer.down_model.train()
             trainer.model.eval()
-            trainer._representation_input = lambda grouped, _: grouped
             reg = torch.zeros(4, 2, 3)
             reg[:, 0, 0] = 500
             reg[:, 1, 0] = 9000
@@ -254,7 +253,6 @@ class ValidationLossTrainingTest(unittest.TestCase):
     def test_nonfinite_predictions_cannot_be_masked_into_a_finite_loss(self):
         with tempfile.TemporaryDirectory() as tmp:
             trainer = self.trainer(tmp)
-            trainer._representation_input = lambda grouped, _: grouped
             trainer.val_data_loader = [dict(points=torch.ones(2, 1, 3), reg_target=torch.ones(2, 1, 3))]
             with torch.no_grad():
                 trainer.down_model.offset.fill_(float('nan'))

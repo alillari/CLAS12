@@ -31,7 +31,7 @@ from train.downstream.backbone_attachment import (
     read_backbone_features,
 )
 from train.downstream.input_representation import (
-    input_config, representation_input, validate_input_representation, validate_checkpoint_inputs,
+    input_config, validate_input_representation, validate_checkpoint_inputs,
 )
 from fm4npp.datasets.dataset import *
 from fm4npp.hilbert import (
@@ -431,14 +431,10 @@ class DownstreamTrainer():
         #  training
         #self.train()
 
-    def _representation_input(self, grouped, batch):
-        return representation_input(grouped, batch, self.params)
-
     def build_head(self):
         if self.params.use_attention_head and getattr(self.params, "adapter_version", "mamba2") != "transformer":
             self.down_model = AttentionHead(**adapter_options(self.params), input_dim=self.params.embed_dim, num_layers=1, num_output_dim = self.params.num_output_classes,
                           embed_method=self.params.embed_method, pe_method=self.params.pe_method,
-                          pos_dim=getattr(self.params, "pos_dim", 3), aux_dim=getattr(self.params, "aux_dim", 4),
                           num_heads = 4, num_feature_layers=feature_layer_count(self.params, getattr(self, "backbone_options", None)),
                           num_embedder_layers= self.params.num_embedder_layers, 
                           ).to(self.device)
@@ -446,7 +442,6 @@ class DownstreamTrainer():
         else:
             self.down_model = MambaHead(**adapter_options(self.params), **adapter_dimensions(self.params),
                                       embed_method=self.params.embed_method, pe_method=self.params.pe_method,
-                                      pos_dim=getattr(self.params, "pos_dim", 3), aux_dim=getattr(self.params, "aux_dim", 4),
                                       input_dim=self.params.embed_dim, num_output_dim = self.params.num_output_classes,
                                       d_state=64, d_conv=4, expand=2, num_feature_layers=feature_layer_count(self.params, getattr(self, "backbone_options", None)),
                                       num_embedder_layers= self.params.num_embedder_layers, 
@@ -504,11 +499,10 @@ class DownstreamTrainer():
                 b, c = grouped.size(0), grouped.size(-1)
                 grouped = grouped.reshape(b, -1, c).to(self.device) # B X N X C
                 mask = grouped[..., 0] != -100 # B X N
-                model_input = self._representation_input(grouped, inputdict)
                 targets = self.build_point_targets(inputdict, mask)
 
                 self.down_optimizer.zero_grad()
-                pred_dict = self.predict_batch(model_input, mask, pretrain=pretrain)
+                pred_dict = self.predict_batch(grouped, mask, pretrain=pretrain)
 
                 pred_logits = pred_dict['pred_logits'] # (B, N, C_classes)
                 outputs = {
@@ -757,11 +751,10 @@ class DownstreamTrainer():
         b, c = grouped.size(0), grouped.size(-1)
         grouped = grouped.reshape(b, -1, c).to(self.device) # B X N X C
         mask = grouped[..., 0] != -100 # B X N
-        model_input = self._representation_input(grouped, inputdict)
         targets = self.build_point_targets(inputdict, mask)
 
         self.down_optimizer.zero_grad()
-        pred_dict = self.predict_batch(model_input, mask, pretrain=pretrain)
+        pred_dict = self.predict_batch(grouped, mask, pretrain=pretrain)
 
         pred_logits = pred_dict['pred_logits'] # (B, N, C_classes)
         outputs = {
@@ -848,11 +841,10 @@ class DownstreamTrainer():
                 b, c = grouped.size(0), grouped.size(-1)
                 grouped = grouped.reshape(b, -1, c).to(self.device) # B X N X C
                 mask = grouped[..., 0] != -100 # B X N
-                model_input = self._representation_input(grouped, inputdict)
                 targets = self.build_point_targets(inputdict, mask)
 
                 self.down_optimizer.zero_grad()
-                pred_dict = self.predict_batch(model_input, mask, pretrain=pretrain)
+                pred_dict = self.predict_batch(grouped, mask, pretrain=pretrain)
 
                 pred_logits = pred_dict['pred_logits'] # (B, N, C_classes)
                 outputs = {

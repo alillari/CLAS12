@@ -94,21 +94,18 @@ class DownstreamHDF5Test(unittest.TestCase):
             self.assertEqual(batch["source_id"].tolist(), [17])
             self.assertEqual(batch["original_ordinal"].tolist(), [0])
 
-    def test_retired_mmap_paths_and_mmap_auxiliary_features_fail_before_reading(self):
+    def test_retired_mmap_paths_fail_before_reading(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp) / "mmap_canonical_loose_truthseg_event_v7_01_complete_20260930"
             for cls in (TPCBatchDataset, EventSegmentTPCBatchDataset):
                 with self.subTest(dataset=cls.__name__), self.assertRaisesRegex(ValueError, r"v7\.01"):
                     cls(root)
-            with self.assertRaisesRegex(ValueError, "Auxiliary cluster geometry requires"):
-                TPCBatchDataset(Path(tmp) / "v6_02", input_representation="clas12_pos_plus_aux_v1")
 
     def test_same_center_tensor_contract_as_legacy(self):
         source = CVTDownstreamSource(self.root, "train")
         with tempfile.TemporaryDirectory() as tmp:
             for stem in source.fields:
-                if stem not in {"cluster_token_context_target", "cluster_geometry_context_target"}:
-                    RaggedMmap.from_lists(Path(tmp) / f"{stem}_train", [source.point_field(0, stem)])
+                RaggedMmap.from_lists(Path(tmp) / f"{stem}_train", [source.point_field(0, stem)])
             options = dict(split="train", normalize=False, voxelize=False, return_dict=True,
                            return_coatjava_seg_pred=True,
                            compute_neighbors=False)
@@ -136,7 +133,6 @@ class DownstreamHDF5Test(unittest.TestCase):
                 loader = TPCBatchDataset(root, split='train', reader_type='hdf5',
                                         hilbert_angular_grid=grid, normalize=True,
                                         voxelize=False, return_dict=True, compute_neighbors=False,
-                                        input_representation='clas12_pos_plus_aux_v1',
                                         return_coatjava_seg_pred=True)
                 single = loader[1]
                 self.assertEqual(single['points'].shape, (1, 3))
@@ -144,11 +140,11 @@ class DownstreamHDF5Test(unittest.TestCase):
                 self.assertEqual(single['noise_target'].tolist(), [0])
                 samples.append(loader[0])
             old, new = samples
-            old_ids, new_ids = old['token_context'][:, 3], new['token_context'][:, 3]
-            self.assertFalse(torch.equal(old_ids, new_ids))
+            old_eta, new_eta = old['points'][:, 0], new['points'][:, 0]
+            self.assertFalse(torch.equal(old_eta, new_eta))
             for key, value in old.items():
                 if torch.is_tensor(value):
-                    torch.testing.assert_close(value[old_ids.argsort()], new[key][new_ids.argsort()],
+                    torch.testing.assert_close(value[old_eta.argsort()], new[key][new_eta.argsort()],
                                                rtol=0, atol=0, equal_nan=True)
 
     def test_default_splits(self):

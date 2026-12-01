@@ -129,29 +129,20 @@ class TPCBatchDataset(Dataset):
                  space_filling_curve = 'z',
                  band_classification = False,
                  bin_dir = '',
-                 use_aux_features = False,
-                 aux_extra_feature = 'length',
                  hilbert_angular_grid = DEFAULT_HILBERT_GRID):
         
         self.hilbert_angular_grid = validate_hilbert_grid(hilbert_angular_grid)
         self.band_classification = band_classification
-        self.use_aux_features = use_aux_features
-        assert aux_extra_feature in ('length', 'pitch', 'both')
-        self.aux_extra_feature = aux_extra_feature
         self.hdf5 = None
         if reader_type == 'hdf5':
             from .cvt_hdf5 import CVTClusterEvents
             self.hdf5 = CVTClusterEvents(data_root, split or ('train' if train else 'validation'))
             self.fields = ['clusters.xyz', 'clusters.primary_segment']
-            if use_aux_features:
-                self.fields.extend(['clusters.direction', 'clusters.length', 'clusters.pitch'])
         else:
             readers = {'ragged_mmap': RaggedMmap, 'ragged_npy': RaggedNpyReader}
             if reader_type not in readers:
                 raise ValueError(f"Unknown pretraining reader_type {reader_type!r}")
             reject_retired_cvt_mmap(data_root)
-            if use_aux_features:
-                raise ValueError("Auxiliary cluster geometry requires reader_type='hdf5'")
             reader_cls = readers[reader_type]
             split = split or 'pretrain'
             self.memmap_feature = reader_cls(os.path.join(data_root, f'features_{split}'))
@@ -181,9 +172,6 @@ class TPCBatchDataset(Dataset):
         self.eta_lim = {'min':-2.5, 'max':1.5}
         self.phi_lim = {'min':-torch.pi, 'max':torch.pi}
         self.r_lim = {'min': 6.0, 'max': 23.0}
-        # Preserve the auxiliary embedding's length and pitch scales in cm.
-        self.length_lim = {'min': 0.0, 'max': 45.0}
-        self.pitch_lim = {'min': 0.0, 'max': 0.10}
         # NOTE (CLAS12): E_mean/E_std deleted — no energy channel.
         # NOTE (CLAS12): orderdict / dim_sweep_order / revert_order deleted —
         # those fed the Voxelizer/HRS box ordering, which is removed entirely.
@@ -345,57 +333,11 @@ class TPCBatchDataset(Dataset):
             rows = self.hdf5.read(real_idx, self.fields)
             xyz = rows['clusters.xyz']
             segments = rows['clusters.primary_segment'].astype(np.int64, copy=False)
-            if self.use_aux_features:
-                geometry = np.column_stack((rows['clusters.direction'], rows['clusters.length'], rows['clusters.pitch']))
         else:
             xyz = np.copy(self.memmap_feature[real_idx])
             segments = np.copy(self.memmap_seg_target[real_idx])
         features = torch.from_numpy(xyz).unsqueeze(0)
         target = torch.from_numpy(segments).unsqueeze(0)
-
-        # [NEW] Load auxiliary geometric features (sx,sy,sz,length), same
-        # real_idx as position/target -- one row per point, same point order,
-        # so this stays aligned with features/target through every reorder
-        # step below. NOT run through cartesian_to_polar_batched or
-        # apply_norm -- those are position-specific (eta/phi/r decomposition
-        # doesn't make physical sense for a direction vector or a scalar
-        # length). Handled as its own separate, parallel path instead.
-        #
-        # sx,sy,sz is projected onto each point's own LOCAL (radial,
-        # tangential, beam-axis) frame -- NOT used as raw global Cartesian.
-        # A raw global direction vector entangles "what direction" with
-        # "where in the detector": the same physical direction (e.g. purely
-        # radial) produces a different (sx,sy,sz) depending on phi, forcing
-        # the network to relearn this position-dependence from scratch. This
-        # is the same principle behind "Local Reference Frame" (LRF) methods
-        # in point cloud learning (e.g. rotation-invariant point cloud
-        # descriptors) -- projecting onto a local frame makes the same
-        # physical direction type produce the same numbers everywhere.
-        if self.use_aux_features:
-            aux_raw = torch.from_numpy(geometry).unsqueeze(0).float()
-            aux_sxyz = aux_raw[..., :3]
-            aux_length = aux_raw[..., 3:4]
-            aux_pitch = aux_raw[..., 4:5]
-
-            x_raw, y_raw = features[..., 0], features[..., 1]  # raw (x, y), same points/order as aux_sxyz
-            rho = torch.sqrt(x_raw**2 + y_raw**2).clamp(min=1e-6)
-            r_hat = torch.stack([x_raw / rho, y_raw / rho, torch.zeros_like(rho)], dim=-1)     # (1, N, 3)
-            phi_hat = torch.stack([-y_raw / rho, x_raw / rho, torch.zeros_like(rho)], dim=-1)  # (1, N, 3)
-
-            s_r = (aux_sxyz * r_hat).sum(dim=-1, keepdim=True)      # radial component
-            s_phi = (aux_sxyz * phi_hat).sum(dim=-1, keepdim=True)  # tangential component
-            s_z = aux_sxyz[..., 2:3]                                # beam-axis component (unchanged: z-hat is already (0,0,1) globally)
-
-            if self.aux_extra_feature == 'length':
-                extra = self.minmax_normalize(aux_length, self.length_lim['max'], self.length_lim['min'])
-            elif self.aux_extra_feature == 'pitch':
-                extra = self.minmax_normalize(aux_pitch, self.pitch_lim['max'], self.pitch_lim['min'])
-            else:  # 'both'
-                length_norm = self.minmax_normalize(aux_length, self.length_lim['max'], self.length_lim['min'])
-                pitch_norm = self.minmax_normalize(aux_pitch, self.pitch_lim['max'], self.pitch_lim['min'])
-                extra = torch.cat([length_norm, pitch_norm], dim=-1)  # (1, N, 2)
-
-            aux_features = torch.cat([s_r, s_phi, s_z, extra], dim=-1)  # (1, N, 4) or (1, N, 5) for 'both'
 
         if self.chunk_training:
             if self.train:
@@ -404,8 +346,6 @@ class TPCBatchDataset(Dataset):
             window = slice(start_idx, start_idx + self.len_chunk)
             features = features[:, window]
             target = target[:, window]
-            if self.use_aux_features:
-                aux_features = aux_features[:, window]
 
         ## To polar representation — CLAS12: input is 3-column (x,y,z), no energy.
         ## cartesian_to_polar_batched returns [eta, phi, r].
@@ -421,8 +361,6 @@ class TPCBatchDataset(Dataset):
         # Sort by R (index -1 is still r in the 3-column [eta,phi,r] layout)
         ind = norm_features[...,-1].argsort(dim=1).squeeze(0)
         norm_features = norm_features[:, ind]
-        if self.use_aux_features:
-            aux_features = aux_features[:, ind]
         # CLAS12: norm_features is already 3 columns [eta,phi,r] — pass directly,
         # no [..., 1:] slice (that would drop eta and leave only 2 columns).
         knearest_points = knn_later_indices_batch(norm_features, k=self.num_pred_points)
@@ -441,16 +379,6 @@ class TPCBatchDataset(Dataset):
         serialized_points = norm_features[:, zsorter].squeeze(0)
         knearest_points = knearest_points[:, zsorter].squeeze(0)
         serialized_target = norm_target[:, zsorter].squeeze(0)
-
-        # [NEW] Apply the SAME final reorder to aux features, then
-        # concatenate onto the position output: (N, 3) -> (N, 7) =
-        # [eta, phi, r, sx, sy, sz, length]. This must happen after
-        # knearest_points/serialized_target are computed above (kNNN
-        # targets are position-only, unaffected by this addition) but
-        # before serialized_points is returned.
-        if self.use_aux_features:
-            serialized_aux = aux_features[:, zsorter].squeeze(0)
-            serialized_points = torch.cat([serialized_points, serialized_aux], dim=-1)
 
         # [BAND CLASSIFICATION TOGGLE] When enabled, replace the r component of
         # each kNNN neighbor target with its integer band index (0-5), so the
@@ -513,6 +441,8 @@ class MyCollator(object):
 
 
 def _split_loader(params, distributed, *, train):
+    if getattr(params, 'use_aux_features', False):
+        raise ValueError("Auxiliary embedding inputs are retired. Use the pre-retirement revision for replay.")
     reader_type = getattr(params, 'reader_type', 'ragged_mmap')
     if reader_type == 'hdf5':
         split = 'train' if train else 'validation'
@@ -531,8 +461,6 @@ def _split_loader(params, distributed, *, train):
         space_filling_order=getattr(params, 'space_filling_order', None),
         space_filling_curve=getattr(params, 'space_filling_curve', 'z'),
         band_classification=getattr(params, 'band_classification', False),
-        use_aux_features=getattr(params, 'use_aux_features', False),
-        aux_extra_feature=getattr(params, 'aux_extra_feature', 'length'),
         hilbert_angular_grid=getattr(params, 'hilbert_angular_grid', DEFAULT_HILBERT_GRID),
     )
     sampler = DistributedSampler(dataset, shuffle=train) if distributed else None

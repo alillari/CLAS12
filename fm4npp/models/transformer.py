@@ -12,7 +12,7 @@ from torch import nn
 from torch.nn import functional as F
 
 from fm4npp.models.embed import (
-    EmbedderAdd, EmbedderConcat, EmbedderPosOnly, EmbedderPosPlusAux,
+    EmbedderAdd, EmbedderConcat, EmbedderPosOnly,
 )
 
 
@@ -120,22 +120,19 @@ class TransformerGPT(nn.Module):
 
     def __init__(self, embed_dim=256, num_layers=12, num_heads=4, klen=1,
                  dropout=0.1, embed_method="pos_only", pe_method="nerf",
-                 pos_dim=3, aux_dim=4, sequence_encoding="rope", rope_theta=10000.,
+                 sequence_encoding="rope", rope_theta=10000.,
                  mlp_ratio=4.):
         super().__init__()
         if num_layers < 1:
             raise ValueError("Transformer backbones need at least one layer")
         self.backbone_version = "transformer"
         self.embed_dim = embed_dim
-        self._transformer_input_config = dict(embed_method=embed_method, pe_method=pe_method,
-                                              pos_dim=pos_dim, aux_dim=aux_dim, klen=klen)
-        embedders = dict(add=EmbedderAdd, concat=EmbedderConcat,
-                         pos_only=EmbedderPosOnly, pos_plus_aux=EmbedderPosPlusAux)
+        self._transformer_input_config = dict(embed_method=embed_method, pe_method=pe_method, klen=klen)
+        embedders = dict(add=EmbedderAdd, concat=EmbedderConcat, pos_only=EmbedderPosOnly)
         if embed_method not in embedders:
             raise ValueError(f"Unknown embed_method: {embed_method}")
-        options = dict(pos_dim=pos_dim, aux_dim=aux_dim) if embed_method == "pos_plus_aux" else {}
         self.embedder = embedders[embed_method](
-            pe_method=pe_method, embed_dim=embed_dim, learnable_projection=False, **options)
+            pe_method=pe_method, embed_dim=embed_dim, learnable_projection=False)
         self.blocks = nn.ModuleList([
             TransformerBlock(embed_dim, num_heads, causal=True,
                              sequence_encoding=sequence_encoding, rope_theta=rope_theta,

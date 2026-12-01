@@ -27,8 +27,7 @@ sys.path.append('../..')
 from fm4npp.utils import *
 from fm4npp.pretrained import load_pretrained_checkpoint
 from train.downstream.input_representation import (
-    AUX_REPRESENTATION, input_config, representation_input,
-    validate_input_representation, validate_checkpoint_inputs,
+    input_config, validate_input_representation, validate_checkpoint_inputs,
 )
 from fm4npp.datasets.dataset import *
 from fm4npp.hilbert import (
@@ -82,8 +81,6 @@ class DownstreamTrainer():
         self.params = params
         self.backbone_options = configure_finding_checkpoint(params)
         validate_input_representation(params)
-        if getattr(params, "input_representation", "center_only") == AUX_REPRESENTATION:
-            params["return_dict"] = True
         self.root_dir = args.root_dir
         self.global_log_dir = os.path.join(args.root_dir, args.global_log_dir)
         self.config = args.config
@@ -356,9 +353,6 @@ class DownstreamTrainer():
             dist.destroy_process_group()
         print("Cleanup complete. All resources released.")
 
-    def _representation_input(self, grouped, batch):
-        return representation_input(grouped, batch, self.params)
-
     def _unpack_batch(self, batch):
         if isinstance(batch, dict):
             return (
@@ -468,13 +462,12 @@ class DownstreamTrainer():
                 labels = label.to(self.device)
                 grouped = grouped.reshape(b, -1, c).to(self.device)  # B X N X C
                 mask = grouped[..., 0] != -100  # B X N
-                model_input = self._representation_input(grouped, batch)
                 # One-hot encode the labels using the inverse mapping
                 #one_hot_labels = F.one_hot(inverse_indices, num_classes=n_gt_classes).float().to(self.device) # B X N X C_gt
                 targets, _ = self._build_track_targets(labels, mask)
 
                 with autocast('cuda', dtype=torch.bfloat16) if amp_enabled else nullcontext():
-                    pred_dict = self.predict_batch(model_input, mask, pretrain=pretrain)
+                    pred_dict = self.predict_batch(grouped, mask, pretrain=pretrain)
                     pred_probs = pred_dict['mask_probs'] # (B, N, N_pred)
                     class_probs = pred_dict['class_probs'] # (B, N_pred, 2)
 
@@ -920,10 +913,9 @@ class DownstreamTrainer():
         labels = label.to(self.device)
         grouped = grouped.reshape(b, -1, c).to(self.device)
         mask = grouped[..., 0] != -100
-        model_input = self._representation_input(grouped, batch)
         targets, _ = self._build_track_targets(labels, mask)
 
-        pred_dict = self.predict_batch(model_input, mask, pretrain=pretrain)
+        pred_dict = self.predict_batch(grouped, mask, pretrain=pretrain)
 
         outputs = {
             "pred_probs": pred_dict["class_probs"],
@@ -1164,7 +1156,6 @@ class DownstreamTrainer():
             labels = label.to(self.device)# B X N
             grouped = grouped.reshape(b, -1, c).to(self.device) # B X N X C
             mask = grouped[..., 0] != -100 # B X N
-            model_input = self._representation_input(grouped, batch)
 
             targets, _ = self._build_track_targets(labels, mask)
             
@@ -1172,7 +1163,7 @@ class DownstreamTrainer():
             self.down_optimizer.zero_grad()
 
             with autocast('cuda', dtype=torch.bfloat16) if amp_enabled else nullcontext():
-                pred_dict = self.predict_batch(model_input, mask, pretrain=pretrain)
+                pred_dict = self.predict_batch(grouped, mask, pretrain=pretrain)
                 pred_probs = pred_dict['mask_probs'] # (B, N, N_pred)
                 class_probs = pred_dict['class_probs'] # (B, N_pred, 2)
 
@@ -1259,16 +1250,14 @@ class DownstreamTrainer():
                 break
             points, labels, _, _ = self._unpack_batch(batch)
             points = points.reshape(points.size(0), -1, points.size(-1)).to(self.device)
-            model_input = self._representation_input(points, batch)
             if limit is not None:
                 remaining = int(limit) - count
                 points, labels = points[:remaining], labels[:remaining]
-                model_input = model_input[:remaining]
             mask = points[..., 0] != -100
             labels = labels.to(self.device)
             targets, _ = self._build_track_targets(labels, mask)
             with autocast("cuda", dtype=torch.bfloat16) if torch.cuda.is_available() and self.use_amp else nullcontext():
-                pred = self.predict_batch(model_input, mask, pretrain=pretrain)
+                pred = self.predict_batch(points, mask, pretrain=pretrain)
             outputs = {"pred_probs": pred["class_probs"], "pred_masks": pred["mask_probs"].permute(0, 2, 1)}
             losses = compute_point_loss(outputs, targets, mask, self.matcher, no_object_class=0)
             for key in weights:

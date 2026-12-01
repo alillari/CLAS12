@@ -39,8 +39,7 @@ def params(version="mamba2", **overrides):
 
 
 def make_trainer(directory, version="mamba2", **overrides):
-    channels = 7 if overrides.get("embed_method") == "pos_plus_aux" else 3
-    batch = (torch.rand(2, 5, channels), None, torch.rand(2, 5, 3))
+    batch = (torch.rand(2, 5, 3), None, torch.rand(2, 5, 3))
     args = SimpleNamespace(root_dir=directory, config=version, run_num="test")
     with patch.object(pretrain, "get_data_loader", return_value=([batch], None, [batch], None)), \
             patch("fm4npp.models.mamba2.RMSNormGated", None):
@@ -280,25 +279,25 @@ class LegacyOptimizerResumeTest(unittest.TestCase):
 @unittest.skipUnless(torch.cuda.is_available() and HAS_MAMBA3,
                      "CUDA and Mamba3 are required for trainer execution")
 class PretrainingCUDATest(unittest.TestCase):
-    def test_mamba3_mup_center_and_aux_training_validation_and_resume(self):
-        for method in ("pos_only", "pos_plus_aux"):
-            with self.subTest(embed_method=method), tempfile.TemporaryDirectory() as directory:
-                options = dict(use_mup=True, mup_base_width=128, embed_method=method)
-                trainer = make_trainer(directory, "mamba3", **options)
-                trainer.train_one_epoch()
-                self.assertTrue(torch.isfinite(trainer.logs["val_loss"]).all())
-                self.assertTrue(all(p.grad is None or torch.isfinite(p.grad).all()
-                                    for p in trainer.model.parameters()))
-                expected = {name: tensor.clone() for name, tensor in trainer.model.state_dict().items()}
-                resumed = make_trainer(directory, "mamba3", **options)
-                self.assertEqual(resumed.iters, 1)
-                for name, tensor in expected.items():
-                    torch.testing.assert_close(resumed.model.state_dict()[name], tensor, rtol=0, atol=0)
-                resumed.train_one_epoch()
-                self.assertEqual(resumed.iters, 2)
-                rate = resumed.scheduler.get_lr()[0]
-                for index, group in enumerate(resumed.optimizer.param_groups):
-                    self.assertAlmostEqual(group["lr"], rate / .5 if index in resumed._mup_matrix_group_indices else rate)
+    def test_mamba3_mup_training_validation_and_resume(self):
+        with tempfile.TemporaryDirectory() as directory:
+            options = dict(use_mup=True, mup_base_width=128, embed_method="pos_only")
+            trainer = make_trainer(directory, "mamba3", **options)
+            trainer.train_one_epoch()
+            self.assertTrue(torch.isfinite(trainer.logs["val_loss"]).all())
+            self.assertTrue(all(p.grad is None or torch.isfinite(p.grad).all()
+                                for p in trainer.model.parameters()))
+            expected = {name: tensor.clone() for name, tensor in trainer.model.state_dict().items()}
+            resumed = make_trainer(directory, "mamba3", **options)
+            self.assertEqual(resumed.iters, 1)
+            for name, tensor in expected.items():
+                torch.testing.assert_close(resumed.model.state_dict()[name], tensor, rtol=0, atol=0)
+            resumed.train_one_epoch()
+            self.assertEqual(resumed.iters, 2)
+            rate = resumed.scheduler.get_lr()[0]
+            for index, group in enumerate(resumed.optimizer.param_groups):
+                self.assertAlmostEqual(group["lr"], rate / .5 if index in resumed._mup_matrix_group_indices else rate)
+
 
 
 if __name__ == "__main__":

@@ -35,8 +35,7 @@ class PointFieldView:
 
 class CVTDownstreamSource:
     fields = {"features", "seg_target", "reg_target", "pid_target", "noise_target",
-              "coatjava_seg_pred", "cluster_token_context_target",
-              "cluster_geometry_context_target"}
+              "coatjava_seg_pred"}
 
     def __init__(self, root, split, *, apply_primary_track_cut=False):
         from .cvt_hdf5 import CVTClusterEvents
@@ -86,12 +85,6 @@ class CVTDownstreamSource:
         if name == "pid_target":
             pid, valid = self.read(index, ["clusters.primary_pid", "clusters.primary_pid_valid"])
             return np.where(valid, pid, -100).astype(np.int64)
-        if name == "cluster_token_context_target":
-            return np.column_stack(self.read(index, ["clusters." + key for key in
-                ("detector", "layer", "sector", "cluster_id", "seed_strip")])).astype(np.int64)
-        if name == "cluster_geometry_context_target":
-            return np.column_stack(self.read(index, ["clusters." + key for key in
-                ("endpoints", "direction", "length", "pitch")])).astype(np.float32)
         if name == "reg_target":
             owner, tids, momentum, valid, vertex, energy = self.read(index, [
                 "clusters.primary_tid", "particles.tid", "particles.observed_momentum",

@@ -97,7 +97,7 @@ class MambaAttentionHead(nn.Module):
     def __init__(self, input_dim, embed_dim=256, num_layers=3, d_state=64, d_conv=4, expand=2, 
                  num_embedder_layers=1, d_state_embedder=64, d_conv_embedder=4, expand_embedder=2,
                  num_feature_layers=15, num_output_dim=256, num_prototypes=10, num_heads=4, ffn_dim=512,
-                 num_self_attn_layers=2, softmax_mask=False, do_masked_attn=True, return_embedding=False, embed_method='add', pe_method = 'nerf', dropout=0.0, *, adapter_version="mamba2", adapter_block_kwargs=None, pos_dim=3, aux_dim=4):
+                 num_self_attn_layers=2, softmax_mask=False, do_masked_attn=True, return_embedding=False, embed_method='add', pe_method = 'nerf', dropout=0.0, *, adapter_version="mamba2", adapter_block_kwargs=None):
         super().__init__()
         self.adapter_version = adapter_version
         if adapter_version == "transformer" and num_layers < 1:
@@ -115,10 +115,10 @@ class MambaAttentionHead(nn.Module):
             Embedder = EmbedderConcat
         elif embed_method == 'pos_only':
             Embedder = EmbedderPosOnly
-        elif embed_method == 'pos_plus_aux':
-            Embedder = EmbedderPosPlusAux
-        else:
+        elif embed_method == 'add':
             Embedder = EmbedderAdd
+        else:
+            raise ValueError(f"Unknown embed_method: {embed_method}")
 
         # Input processing
         self.input_proj = nn.Sequential(
@@ -178,8 +178,7 @@ class MambaAttentionHead(nn.Module):
             nn.Linear(embed_dim, num_output_dim)
         )
 
-        self.embedder = Embedder(pe_method=pe_method, embed_dim=input_dim,
-                                 **(dict(pos_dim=pos_dim, aux_dim=aux_dim) if embed_method == "pos_plus_aux" else {}))
+        self.embedder = Embedder(pe_method=pe_method, embed_dim=input_dim)
         if num_feature_layers == 0:
             self.register_parameter("weighted_avg_weights", None)
         else:
@@ -361,6 +360,5 @@ def build_finding_head(params, device, *, readout="layer_mixture"):
         do_masked_attn=bool(getattr(params, "do_masked_attn", True)),
         embed_method=getattr(params, "embed_method", "add"),
         pe_method=getattr(params, "pe_method", "nerf"),
-        pos_dim=int(getattr(params, "pos_dim", 3)), aux_dim=int(getattr(params, "aux_dim", 4)),
         dropout=float(getattr(params, "downstream_dropout", 0.0)),
     ).to(device)

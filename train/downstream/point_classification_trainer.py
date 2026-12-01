@@ -24,7 +24,12 @@ sys.path.append('../..')
 
 from fm4npp.utils import *
 from fm4npp.datasets.track_eligibility import configure_primary_track_cut
-from fm4npp.pretrained import configure_pretrained_backbone, load_pretrained_checkpoint
+from fm4npp.pretrained import load_pretrained_checkpoint
+from train.downstream.backbone_attachment import (
+    RANDOM_SOURCES, attachment_metadata, build_random_control, configure_attachment,
+    feature_layer_count, uses_frozen_backbone, validate_attachment_metadata,
+    read_backbone_features,
+)
 from train.downstream.input_representation import (
     input_config, representation_input, validate_input_representation, validate_checkpoint_inputs,
 )
@@ -69,7 +74,7 @@ class DownstreamTrainer():
     """ trainer class """
     def __init__(self, params, args):
         require_single_process(getattr(params, 'task', None))
-        configure_pretrained_backbone(params)
+        self.backbone_options = configure_attachment(params)
         validate_input_representation(params)
         
         ''' init vars for distributed training (ddp) and logging'''
@@ -340,11 +345,16 @@ class DownstreamTrainer():
             if self.world_rank == 0:
                 print(f"✅ {backbone_version(self.params).capitalize()} Model Initialized")
                 
+        source = self.backbone_options["source"]
+        if source in RANDOM_SOURCES:
+            self.model, self.backbone_sha256, self.backbone_reference_sha256 = build_random_control(
+                self.params, self.backbone_options, self.model,
+            )
         self.model = self.model.to(self.device)
         print('Nparams: ', count_parameters(self.model))
 
         # distributed wrapper for data parallel
-        if dist.is_initialized():
+        if dist.is_initialized() and source == "adapter_only":
             self.model = DistributedDataParallel(self.model,
                                                 device_ids=[self.local_rank],
                                                 output_device=[self.local_rank],
@@ -396,22 +406,22 @@ class DownstreamTrainer():
         self.resumed = False
 
         ##### Pretraining checkpoint
-        if self.params.pretrained_ckpt is not None:
+        if source == "checkpoint":
             print("Loading checkpoint %s" % self.params.pretrained_ckpt)
             self.restore_checkpoint(self.params.pretrained_ckpt, load_optimizer_state=False)
             self.resumed = True
-        else:
-            print("No pretrained checkpoint provided; using randomly initialized backbone.")
-            self.resumed = False
+        if source != "adapter_only":
+            self.model.requires_grad_(False).eval()
 
         self.startEpoch = 0
         self.epoch = self.startEpoch
         self.logs = {}
 
         if self.params.task == 'nid':
-            self.noise_training_contract = training_contract(self.params)
-            self.model.requires_grad_(False)
-            self.model.eval()
+            self.noise_training_contract = training_contract(
+                self.params, frozen=source != "adapter_only", backbone_sha256=getattr(self, "backbone_sha256", None),
+            )
+            self.model.requires_grad_(False).eval()
             if getattr(self.params, 'reader_type', None) == 'hdf5':
                 from train.downstream.noise_evaluation import cohort_digest
                 from train.downstream.hdf5_benchmark_utils import cohort
@@ -429,7 +439,7 @@ class DownstreamTrainer():
             self.down_model = AttentionHead(**adapter_options(self.params), input_dim=self.params.embed_dim, num_layers=1, num_output_dim = self.params.num_output_classes,
                           embed_method=self.params.embed_method, pe_method=self.params.pe_method,
                           pos_dim=getattr(self.params, "pos_dim", 3), aux_dim=getattr(self.params, "aux_dim", 4),
-                          num_heads = 4, num_feature_layers=self.params.num_layers_backbone,
+                          num_heads = 4, num_feature_layers=feature_layer_count(self.params, getattr(self, "backbone_options", None)),
                           num_embedder_layers= self.params.num_embedder_layers, 
                           ).to(self.device)
         
@@ -438,16 +448,22 @@ class DownstreamTrainer():
                                       embed_method=self.params.embed_method, pe_method=self.params.pe_method,
                                       pos_dim=getattr(self.params, "pos_dim", 3), aux_dim=getattr(self.params, "aux_dim", 4),
                                       input_dim=self.params.embed_dim, num_output_dim = self.params.num_output_classes,
-                                      d_state=64, d_conv=4, expand=2, num_feature_layers=self.params.num_layers_backbone,
+                                      d_state=64, d_conv=4, expand=2, num_feature_layers=feature_layer_count(self.params, getattr(self, "backbone_options", None)),
                                       num_embedder_layers= self.params.num_embedder_layers, 
                                       ).to(self.device)
 
     
         return self.down_model
 
+    def predict_batch(self, model_input, mask, *, pretrain):
+        features = None
+        if pretrain:
+            features = read_backbone_features(self.model, model_input, getattr(self, "backbone_options", None))
+        return self.down_model(model_input, feature=features, pretrain=pretrain, padding_mask=mask)
+
     def inference(self, checkpoint_path, pretrain=True, logfile=None):
         """Initialize model and load weights for inference"""
-        self._validate_noise_mode(pretrain)
+        self._validate_backbone_mode(pretrain)
         self.build_head()
 
         total_params = sum(p.numel() for p in self.down_model.parameters())
@@ -492,16 +508,7 @@ class DownstreamTrainer():
                 targets = self.build_point_targets(inputdict, mask)
 
                 self.down_optimizer.zero_grad()
-                if pretrain:
-                    with torch.no_grad():
-                        _, pre_embed, _ = self.model(model_input, return_z = True)
-                    #feature = torch.stack(pre_embed).mean(0)
-                    feature = torch.stack(pre_embed)
-                    #print('feature: ', feature.size())
-                    pred_dict = self.down_model(model_input, feature, pretrain=pretrain, padding_mask=mask)
-
-                else:
-                    pred_dict = self.down_model(model_input, feature=None, padding_mask=mask)
+                pred_dict = self.predict_batch(model_input, mask, pretrain=pretrain)
 
                 pred_logits = pred_dict['pred_logits'] # (B, N, C_classes)
                 outputs = {
@@ -571,7 +578,7 @@ class DownstreamTrainer():
 
 
     def train(self, pretrain = True, train_from_checkpoint = False, checkpoint_path = None):
-        self._validate_noise_mode(pretrain)
+        self._validate_backbone_mode(pretrain)
         if self.params.task == 'nid' and train_from_checkpoint:
             raise ValueError('Noise adapter resume is not supported; start a fresh run')
         ###%%%%%%%
@@ -611,7 +618,7 @@ class DownstreamTrainer():
             print(f"✅ Mamba v2 Model Initialized (Safe Scaling for {num_layers} Layers")
                 
         #self.down_model = MambaHead(input_dim=self.params.embed_dim, num_layers=2, 
-        #                          d_state=self.params.d_state, d_conv=4, expand=2, num_feature_layers=self.params.num_layers_backbone, num_output_dim = self.params.max_gt_classes).to(self.device)
+        #                          d_state=self.params.d_state, d_conv=4, expand=2, num_feature_layers=feature_layer_count(self.params, getattr(self, "backbone_options", None)), num_output_dim = self.params.max_gt_classes).to(self.device)
         #self.down_model = MambaHead(input_dim=self.params.embed_dim, num_layers=1, num_output_dim = self.params.num_output_classes,
         #                          d_state=64, d_conv=4, expand=2, num_feature_layers=self.params.num_layers_backbone,
         #                          num_embedder_layers= self.params.num_embedder_layers, 
@@ -754,18 +761,7 @@ class DownstreamTrainer():
         targets = self.build_point_targets(inputdict, mask)
 
         self.down_optimizer.zero_grad()
-        if pretrain:
-            #print(grouped.size())
-            #print("passing to pretrained model")
-            with torch.no_grad():
-                _, pre_embed, _ = self.model(model_input, return_z = True)
-            #feature = torch.stack(pre_embed).mean(0)
-            feature = torch.stack(pre_embed)
-            #print('feature: ', feature.size())
-            pred_dict = self.down_model(model_input, feature, pretrain=pretrain, padding_mask=mask)
-
-        else:
-            pred_dict = self.down_model(model_input, feature=None, padding_mask=mask)
+        pred_dict = self.predict_batch(model_input, mask, pretrain=pretrain)
 
         pred_logits = pred_dict['pred_logits'] # (B, N, C_classes)
         outputs = {
@@ -856,16 +852,7 @@ class DownstreamTrainer():
                 targets = self.build_point_targets(inputdict, mask)
 
                 self.down_optimizer.zero_grad()
-                if pretrain:
-                    with torch.no_grad():
-                        _, pre_embed, _ = self.model(model_input, return_z = True)
-                    #feature = torch.stack(pre_embed).mean(0)
-                    feature = torch.stack(pre_embed)
-                    #print('feature: ', feature.size())
-                    pred_dict = self.down_model(model_input, feature, pretrain=pretrain, padding_mask=mask)
-
-                else:
-                    pred_dict = self.down_model(model_input, feature=None, padding_mask=mask)
+                pred_dict = self.predict_batch(model_input, mask, pretrain=pretrain)
 
                 pred_logits = pred_dict['pred_logits'] # (B, N, C_classes)
                 outputs = {
@@ -938,6 +925,9 @@ class DownstreamTrainer():
             'params': vars(self.params)  # Save all hyperparameters
         }
 
+        if hasattr(self, "backbone_options"):
+            checkpoint.update(attachment_metadata(self))
+
         # Handle DistributedDataParallel wrapper
         if isinstance(self.down_model, torch.nn.parallel.DistributedDataParallel):
             checkpoint['model_state_dict'] = self.down_model.module.state_dict()
@@ -966,6 +956,7 @@ class DownstreamTrainer():
         checkpoint = torch.load(checkpoint_path, map_location=device_str, weights_only=False)
         validate_checkpoint_hilbert_grid(checkpoint, self.params)
         validate_checkpoint_inputs(checkpoint, self.params)
+        validate_attachment_metadata(checkpoint, self)
         if self.params.task == 'nid':
             validate_noise_checkpoint(checkpoint, self.noise_training_contract)
             if getattr(self.params, 'reader_type', None) == 'hdf5':
@@ -975,19 +966,22 @@ class DownstreamTrainer():
         # 3. Handle DDP keys
         validate_checkpoint_architecture(
             checkpoint, self.down_model, 'adapter',
-            backbone=self.model if getattr(self.params, 'pretrained_ckpt', None) else None,
+            backbone=self.model if uses_frozen_backbone(
+                self.params, getattr(self, "backbone_options", None),
+            ) else None,
         )
         weights = checkpoint.get("class_weights")
         self.class_weights = None if weights is None else torch.tensor(weights, dtype=torch.float32, device=self.device)
         state_dict = checkpoint['model_state_dict']
-        print("Trained weighted_avg_weights:", state_dict["weighted_avg_weights"])
         new_state_dict = {k.replace('module.', ''): v for k, v in state_dict.items()}
+        if "weighted_avg_weights" in new_state_dict:
+            print("Trained weighted_avg_weights:", new_state_dict["weighted_avg_weights"])
     
         # 4. Load model weights
         if isinstance(self.down_model, torch.nn.parallel.DistributedDataParallel):
-            self.down_model.module.load_state_dict(new_state_dict, strict=self.params.task == 'nid' or uses_mamba3(self.down_model))
+            self.down_model.module.load_state_dict(new_state_dict, strict="backbone_options" in checkpoint or self.params.task == 'nid' or uses_mamba3(self.down_model))
         else:
-            self.down_model.load_state_dict(new_state_dict, strict=self.params.task == 'nid' or uses_mamba3(self.down_model))
+            self.down_model.load_state_dict(new_state_dict, strict="backbone_options" in checkpoint or self.params.task == 'nid' or uses_mamba3(self.down_model))
     
         # 5. If not inference mode, load optimizer/scheduler states
         if not inference:
@@ -1007,9 +1001,10 @@ class DownstreamTrainer():
     
 
 
-    def _validate_noise_mode(self, pretrain):
-        if self.params.task == 'nid' and bool(pretrain) != bool(self.params.pretrained_ckpt):
-            raise ValueError('Noise adapter input mode must match the configured pretrained backbone')
+    def _validate_backbone_mode(self, pretrain):
+        frozen = uses_frozen_backbone(self.params, getattr(self, "backbone_options", None))
+        if bool(pretrain) != frozen:
+            raise ValueError("Point-classification input mode must match the configured backbone source")
 
     def report_loss(self, loss_, dist):
         step_loss = torch.zeros((1), dtype=torch.float32, device=self.device)

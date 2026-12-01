@@ -23,6 +23,7 @@ from fm4npp.pretrained import export_backbone_config
 from fm4npp.hilbert import (
     DEFAULT_HILBERT_GRID, validate_hilbert_grid, validate_checkpoint_hilbert_grid,
 )
+from fm4npp.models.frozen_backbone import initialize_legacy_mamba1
 from fm4npp.models.mamba_config import (
     backbone_version, build_backbone, architecture_metadata,
     optimizer_parameters, validate_checkpoint_architecture,
@@ -133,12 +134,7 @@ class Trainer():
 
         # Standard initialization
         if version == 'mamba1':
-            with torch.no_grad():
-                for name, param in self.model.named_parameters():
-                    if "norm.weight" in name:
-                        init.ones_(param)
-                    elif "bias" in name:
-                        init.zeros_(param)
+            initialize_legacy_mamba1(self.model)
 
         if self.world_rank == 0:
             print(f"✅ {version} Model Initialized")

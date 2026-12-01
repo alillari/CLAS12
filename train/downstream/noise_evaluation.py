@@ -13,6 +13,7 @@ from train.downstream.input_representation import representation_input
 from train.downstream.hdf5_benchmark_utils import clean, write_json, cohort, event_keys
 from train.downstream.noise_checkpoint import checkpoint_config, file_sha256
 from train.downstream.noise_metrics import at_threshold, calibrate_thresholds, score_summary
+from train.downstream.backbone_attachment import read_backbone_features
 
 
 def cohort_digest(rows):
@@ -30,8 +31,8 @@ def evaluate(trainer, loader, output, split='test', thresholds=None):
         mask = points[..., 0] != -100
         model_input = representation_input(points, batch, getattr(trainer, 'params', None))
         if trainer.noise_training_contract['mode'] == 'frozen':
-            _, embeddings, _ = trainer.model(model_input, return_z=True)
-            pred = trainer.down_model(model_input, torch.stack(embeddings), pretrain=True, padding_mask=mask)
+            features = read_backbone_features(trainer.model, model_input, getattr(trainer, "backbone_options", None))
+            pred = trainer.down_model(model_input, features, pretrain=True, padding_mask=mask)
         else:
             pred = trainer.down_model(model_input, feature=None, padding_mask=mask)
         scores = pred['pred_logits'].softmax(-1)[..., 1].cpu().numpy()
@@ -136,7 +137,13 @@ def export_noise_evaluation(trainer, output, checkpoint, test_size, *, evaluate_
     summary.pop('threshold_curve')
     summary.update(
         task='noise', training_mode=trainer.noise_training_contract['mode'],
-        backbone_checkpoint_sha256=trainer.noise_training_contract['backbone_sha256'],
+        backbone_checkpoint_sha256=(
+            trainer.noise_training_contract['backbone_sha256']
+            if getattr(trainer, "backbone_options", {}).get("source") not in ("random", "checkpoint_embed_random_body")
+            else getattr(trainer, "backbone_reference_sha256", None)
+        ),
+        backbone_options=getattr(trainer, "backbone_options", None),
+        backbone_sha256=trainer.noise_training_contract['backbone_sha256'],
         optimizer_steps=optimizer_steps,
         selected_checkpoint_step=trainer.loaded_checkpoint_step,
         evaluated_existing_checkpoint=evaluated_existing_checkpoint,

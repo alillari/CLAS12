@@ -12,6 +12,7 @@ sys.path.insert(0, str(REPO_ROOT))
 
 from fm4npp.artifact_paths import artifact_path
 from fm4npp.pretrained import add_backbone_arguments
+from train.downstream.backbone_attachment import add_attachment_arguments
 
 try:
     from .track_regression_experiment import (
@@ -28,6 +29,7 @@ except ImportError:
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__)
     add_backbone_arguments(parser)
+    add_attachment_arguments(parser)
     parser.add_argument("--yaml_config", default="", type=str, help="Path to YAML config file")
     parser.add_argument("--config", default="", type=str, help="Model config name")
     parser.add_argument("--run_num", default="0", type=str, help="Sub run number")
@@ -70,6 +72,10 @@ def main() -> None:
             artifact_summary=args.artifact_summary,
             resolved_config_path=args.resolved_config_path,
             seed=args.seed,
+            backbone_source=args.backbone_source,
+            backbone_readout=args.backbone_readout,
+            backbone_init_seed=args.backbone_init_seed,
+            backbone_matmul_precision=args.backbone_matmul_precision,
         )
     )
 

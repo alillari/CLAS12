@@ -131,7 +131,9 @@ class LongformerGPT(nn.Module):
         out[out == init_val] = target_val
         return out
 
-    def forward(self, x, return_z=False):
+    def forward(self, x, return_z=False, *, return_final=False):
+        if return_z and return_final:
+            raise ValueError("Choose either layer states or the final normalized state")
         in_scale, out_scale = 1.0, 1.0
         x = self.change_maskval(x)
         x, pos = self.embedder(x)
@@ -145,7 +147,8 @@ class LongformerGPT(nn.Module):
             x = z
 
         x = self.norm(x)
-
+        if return_final:
+            return x
         if return_z:
             return self.output_layer(x) * out_scale, feature, pos
         else:

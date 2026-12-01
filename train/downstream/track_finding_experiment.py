@@ -22,7 +22,8 @@ sys.path.insert(0, str(REPO_ROOT))
 sys.path.insert(0, str(DOWNSTREAM_DIR))
 
 from fm4npp.models.mamba_config import backbone_version, adapter_options
-from fm4npp.pretrained import configure_pretrained_backbone
+from train.downstream.backbone_attachment import apply_attachment_overrides
+from train.downstream.finding_backbone import configure_finding_checkpoint
 from fm4npp.utils import YParams
 from fm4npp.datasets.track_eligibility import configure_primary_track_cut
 from fm4npp.artifact_paths import artifact_path
@@ -55,6 +56,10 @@ class TrackFindingExperimentConfig:
     artifact_summary: str | None = None
     resolved_config_path: str | None = None
     seed: int | None = None
+    backbone_source: str | None = None
+    backbone_readout: str | None = None
+    backbone_init_seed: int | None = None
+    backbone_matmul_precision: str | None = None
 
 
 def set_global_seed(seed: int | None, deterministic: bool = False) -> None:
@@ -138,7 +143,8 @@ def resolve_params(config: TrackFindingExperimentConfig) -> YParams:
     if config.seed is not None:
         params.seed = int(config.seed)
 
-    configure_pretrained_backbone(
+    apply_attachment_overrides(params, config)
+    configure_finding_checkpoint(
         params, enabled=config.usepretrain, checkpoint=config.pretrained_ckpt,
         backbone=config.backbone, catalog=config.backbone_catalog, root=config.backbone_root,
     )
@@ -171,8 +177,9 @@ def train_experiment(
     trainer = DownstreamTrainer(params, config)
     try:
         trainer.launch()
+        use_frozen = trainer.backbone_options["source"] != "adapter_only"
         trainer.train(
-            pretrain=bool(params.pretrained_ckpt),
+            pretrain=use_frozen,
             train_from_checkpoint=False,
             checkpoint_path=None,
             optuna_trial=optuna_trial,
@@ -186,7 +193,9 @@ def train_experiment(
             "config": config.config,
             "run_num": config.run_num,
             "yaml_config": os.path.abspath(config.yaml_config),
-            "usepretrain": bool(params.pretrained_ckpt),
+            "usepretrain": use_frozen,
+            "backbone_options": trainer.backbone_options,
+            "backbone_sha256": trainer.backbone_sha256,
             "pretrained_ckpt": params.pretrained_ckpt,
             "pretrained_backbone": getattr(params, "pretrained_backbone", None),
             "experiment_dir": getattr(params, "experiment_dir", None),

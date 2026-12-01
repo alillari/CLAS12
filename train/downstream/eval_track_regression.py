@@ -12,7 +12,7 @@ sys.path.append('../..')
 
 
 from fm4npp.utils import YParams
-from track_regression_trainer import DownstreamTrainer
+from train.downstream.track_regression_trainer import DownstreamTrainer
 
 
 def configure_evaluation_data(params, samples, batch_size, split=None):
@@ -125,14 +125,17 @@ def main():
     # Prepare hyperparameters
     params = YParams(os.path.abspath(args.yaml_config), args.config)
     configure_evaluation_data(params, args.eventnumber, args.eval_batch_size, args.evaluation_split)
-    if args.usepretrain:
-        params.pretrained_ckpt = args.pretrained_ckpt or model2ckpt.get(args.config)
-        if params.pretrained_ckpt is None:
-            raise ValueError(
-                "--usepretrain requires --pretrained_ckpt when the config has no default mapping"
-            )
-    else:
-        params.pretrained_ckpt = None
+    from train.downstream.backbone_attachment import configure_attachment_for_evaluation, uses_frozen_backbone
+
+    checkpoint = torch.load(args.checkpoint, map_location="cpu", weights_only=False)
+    reference = args.pretrained_ckpt
+    requested = True if args.usepretrain else None
+    if "backbone_options" not in checkpoint:
+        requested = args.usepretrain
+        if requested and reference is None:
+            reference = model2ckpt.get(args.config)
+    options = configure_attachment_for_evaluation(params, checkpoint, enabled=requested, checkpoint=reference)
+    del checkpoint
     params.log_file_name = f"{args.config}_eval_{params.task}_d{params.limit_size}_{args.run_num}.log"
     params.num_embedder_layers = 0
     # Ensure output directory exists
@@ -151,7 +154,7 @@ def main():
     trainer.launch()
     trainer.inference(
         checkpoint_path=args.checkpoint,
-        pretrain=args.usepretrain,
+        pretrain=uses_frozen_backbone(params, options),
         logfile=logfile
     )
     trainer.cleanup()

@@ -12,6 +12,7 @@ sys.path.insert(0, str(REPO_ROOT))
 
 from fm4npp.artifact_paths import artifact_path
 from fm4npp.pretrained import add_backbone_arguments
+from train.downstream.backbone_attachment import add_attachment_arguments
 
 try:
     from .track_finding_experiment import (
@@ -45,6 +46,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--artifact_summary", default=None, type=str, help="JSON path for training metadata.")
     parser.add_argument("--resolved_config_path", default=None, type=str, help="Optional JSON path for resolved params.")
     parser.add_argument("--seed", default=None, type=int, help="Optional random seed for this training run.")
+    add_attachment_arguments(parser)
     return parser.parse_args()
 
 
@@ -70,6 +72,10 @@ def main() -> None:
             artifact_summary=args.artifact_summary,
             resolved_config_path=args.resolved_config_path,
             seed=args.seed,
+            backbone_source=args.backbone_source,
+            backbone_readout=args.backbone_readout,
+            backbone_init_seed=args.backbone_init_seed,
+            backbone_matmul_precision=args.backbone_matmul_precision,
         )
     )
 

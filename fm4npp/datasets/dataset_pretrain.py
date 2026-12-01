@@ -10,6 +10,7 @@ import torch.nn as nn
 
 import torch
 from fm4npp.utils import *
+from fm4npp.geometric_target import geometric_target_indices
 # NOTE (CLAS12): Voxelizer/HRS removed entirely — replaced by Hilbert band ordering.
 # from .voxelizer import *   # (no longer used)
 from fm4npp.hilbert import DEFAULT_HILBERT_GRID, validate_hilbert_grid, clas12_band_hilbert_order, assign_clas12_layer
@@ -131,11 +132,17 @@ class TPCBatchDataset(Dataset):
                  use_aux_features = False,
                  aux_extra_feature = 'length',
                  hilbert_angular_grid = DEFAULT_HILBERT_GRID,
-                 coord_system = 'eta'):
+                 coord_system = 'eta',
+                 knn_rule = 'distance'):
         
         self.hilbert_angular_grid = validate_hilbert_grid(hilbert_angular_grid)
         self.coord_system = coord_system
         self.angular_lim = cvt_angular_limits(coord_system)
+        if knn_rule not in ('distance', 'geometric'):
+            raise ValueError(f"Unknown knn_rule {knn_rule!r}")
+        if knn_rule == 'geometric' and num_pred_points != 1:
+            raise ValueError("The geometric target requires klen=1")
+        self.knn_rule = knn_rule
         self.band_classification = band_classification
         self.use_aux_features = use_aux_features
         assert aux_extra_feature in ('length', 'pitch', 'both')
@@ -429,7 +436,14 @@ class TPCBatchDataset(Dataset):
         norm_features = norm_features[:, ind]
         if self.use_aux_features:
             aux_features = aux_features[:, ind]
-        knearest_points = knn_later_indices_batch(norm_features, k=self.num_pred_points)
+        if self.knn_rule == 'geometric':
+            # Use the same radius precision and band boundaries as serialization.
+            radius = polar_features[0, ind, 2]
+            layer = assign_clas12_layer(self.minmax_normalize(radius, self.r_lim['max'], self.r_lim['min']))
+            neighbor = geometric_target_indices(features[0, ind], layer)
+            knearest_points = norm_features[:, neighbor.clamp_min(0)].masked_fill(neighbor[None, :, None] < 0, -100)
+        else:
+            knearest_points = knn_later_indices_batch(norm_features, k=self.num_pred_points)
         norm_target = target[:, ind]
         
         # CLAS12 ordering: exact-layer-band radius grouping + 2D Hilbert over the normalized angles
@@ -538,6 +552,7 @@ def _split_loader(params, distributed, *, train):
         use_aux_features=getattr(params, 'use_aux_features', False),
         aux_extra_feature=getattr(params, 'aux_extra_feature', 'length'),
         coord_system=getattr(params, 'coord_system', 'eta'),
+        knn_rule=getattr(params, 'knn_rule', 'distance'),
         hilbert_angular_grid=getattr(params, 'hilbert_angular_grid', DEFAULT_HILBERT_GRID),
     )
     sampler = DistributedSampler(dataset, shuffle=train) if distributed else None

@@ -27,7 +27,7 @@ sys.path.insert(0, str(REPO_ROOT))
 
 from fm4npp.utils import YParams  # noqa: E402
 from loss import assign_points_to_masks  # noqa: E402
-from trackinghead import MambaAttentionHead  # noqa: E402
+from trackinghead import build_finding_head as init_down_model  # noqa: E402
 from track_finding_metrics import (  # noqa: E402
     MatchConfig,
     EventMetricAccumulator,
@@ -37,6 +37,8 @@ from track_finding_metrics import (  # noqa: E402
     summarize_event_metrics,
     track_momentum_by_label,
 )
+from train.downstream.backbone_attachment import configure_attachment
+from train.downstream.finding_backbone import apply_checkpoint_backbone_options
 from train.downstream.track_finding_contract import (
     finding_evaluation_metadata, finding_eligibility_columns, validate_track_finding_modes,
 )
@@ -169,43 +171,37 @@ def parse_args() -> argparse.Namespace:
     return parser.parse_args()
 
 
-def init_down_model(params, device):
-    # The trainable tracking decoder uses a fixed latent space.  input_dim is
-    # the pretrained backbone width and is bridged by input_proj.
-    adapter_embed_dim = int(getattr(params, "adapter_embed_dim", 256))
-    from fm4npp.models.mamba_config import adapter_options
-
-    return MambaAttentionHead(
-        **adapter_options(params),
-        input_dim=params.embed_dim,
-        embed_dim=adapter_embed_dim,
-        num_layers=int(getattr(params, "num_adapter_layers", 0)),
-        num_embedder_layers=int(getattr(params, "num_embedder_layers", 0)),
-        d_state=int(getattr(params, "adapter_d_state", getattr(params, "d_state", 64))),
-        d_conv=int(getattr(params, "adapter_d_conv", getattr(params, "d_conv", 4))),
-        expand=int(getattr(params, "adapter_expand", getattr(params, "expand", 2))),
-        num_feature_layers=params.num_layers_backbone,
-        num_output_dim=adapter_embed_dim,
-        num_prototypes=int(getattr(params, "num_prototypes", params.max_gt_classes)),
-        num_heads=int(getattr(params, "num_heads_decoder", 4)),
-        ffn_dim=int(getattr(params, "ffn_dim", 512)),
-        num_self_attn_layers=int(getattr(params, "num_self_attn_layers", 2)),
-        softmax_mask=bool(getattr(params, "softmax_mask", False)),
-        do_masked_attn=bool(getattr(params, "do_masked_attn", True)),
-        embed_method=getattr(params, "embed_method", "add"),
-        pe_method=getattr(params, "pe_method", "nerf"),
-        pos_dim=int(getattr(params, "pos_dim", 3)), aux_dim=int(getattr(params, "aux_dim", 4)),
-        dropout=float(getattr(params, "downstream_dropout", 0.0)),
-    ).to(device)
-
-
-def load_checkpoint(trainer: DownstreamTrainer, checkpoint_path: Path, use_pretrained: bool) -> None:
-    trainer.down_model = init_down_model(trainer.params, trainer.device)
-    trainer.down_optimizer = torch.optim.AdamW(trainer.down_model.parameters(), lr=trainer.params.max_lr)
-    trainer.down_scheduler = None
-    trainer.load_checkpoint(str(checkpoint_path), inference=True, use_pretrained_backbone=use_pretrained)
+def load_checkpoint(trainer: DownstreamTrainer, checkpoint_path: Path, use_pretrained: bool, *, checkpoint=None) -> None:
+    trainer.down_model = trainer.build_head()
+    trainer.load_checkpoint(
+        str(checkpoint_path), inference=True, use_pretrained_backbone=use_pretrained, checkpoint=checkpoint,
+    )
     trainer.down_model.eval()
     trainer.model.eval()
+
+
+def configure_evaluation_backbone(params, analysis, checkpoint):
+    requested = analysis.get("use_pretrained_backbone")
+    if "use_pretrained_backbone" in analysis and not isinstance(requested, bool):
+        raise ValueError("use_pretrained_backbone must be a boolean")
+    saved = apply_checkpoint_backbone_options(params, checkpoint)
+    if saved is None:
+        use_backbone = bool(requested)
+        enabled = use_backbone
+    else:
+        source = saved["source"]
+        use_backbone = source != "adapter_only"
+        if requested is not None and requested != use_backbone:
+            raise ValueError("use_pretrained_backbone disagrees with the checkpoint's backbone source")
+        # A pure random control may use the YAML directly or resolve a reference
+        # for its architecture and serialization without loading its weights.
+        enabled = None if source == "random" else use_backbone
+    configure_attachment(
+        params, enabled=enabled, checkpoint=analysis.get("pretrained_checkpoint"),
+        backbone=analysis.get("pretrained_backbone"), catalog=analysis.get("backbone_catalog"),
+        root=analysis.get("backbone_root"),
+    )
+    return use_backbone
 
 
 def bin_track_rows(
@@ -430,14 +426,9 @@ def run_threshold_sweep(
             grouped = grouped.reshape(batch_size, -1, channels)
             valid_mask = grouped[..., 0] != -100
             model_input = representation_input(grouped, batch, trainer.params)
-            if bool(analysis.get("use_pretrained_backbone", False)):
-                _, pre_embed, _ = trainer.model(model_input, return_z=True)
-                feature = torch.stack(pre_embed)
-                pred_dict = trainer.down_model(
-                    model_input, feature, pretrain=True, padding_mask=valid_mask
-                )
-            else:
-                pred_dict = trainer.down_model(model_input, feature=None, padding_mask=valid_mask)
+            pred_dict = trainer.predict_batch(
+                model_input, valid_mask, pretrain=analysis["use_pretrained_backbone"],
+            )
             outputs = {
                 "pred_probs": pred_dict["class_probs"],
                 "pred_masks": pred_dict["mask_probs"].permute(0, 2, 1),
@@ -621,15 +612,10 @@ def main() -> None:
     params.adapter_sample_mode = "track_legacy"
     params.return_coatjava_seg_pred_test = evaluate_coatjava
     params.require_coatjava_seg_pred_test = evaluate_coatjava
-    use_pretrained = analysis.get("use_pretrained_backbone", False)
-    if not isinstance(use_pretrained, bool):
-        raise ValueError("use_pretrained_backbone must be a boolean")
-    from fm4npp.pretrained import configure_pretrained_backbone
-    configure_pretrained_backbone(
-        params, enabled=use_pretrained, checkpoint=analysis.get("pretrained_checkpoint"),
-        backbone=analysis.get("pretrained_backbone"), catalog=analysis.get("backbone_catalog"),
-        root=analysis.get("backbone_root"),
-    )
+    checkpoint_path = Path(analysis["checkpoint"]).resolve()
+    checkpoint = torch.load(checkpoint_path, map_location="cpu", weights_only=False)
+    use_pretrained = configure_evaluation_backbone(params, analysis, checkpoint)
+    analysis["use_pretrained_backbone"] = use_pretrained
 
     trainer_args = SimpleNamespace(
         root_dir=str(Path(analysis.get("output_dir", ".")).resolve() / "runtime"),
@@ -639,7 +625,6 @@ def main() -> None:
     )
     trainer = DownstreamTrainer(params, trainer_args)
     output_dir = Path(analysis["output_dir"]).resolve()
-    checkpoint = Path(analysis["checkpoint"]).resolve()
     event_rows: list[dict[str, Any]] = []
     track_rows: list[dict[str, Any]] = []
     point_rows: list[dict[str, Any]] = []
@@ -647,7 +632,8 @@ def main() -> None:
     try:
         trainer.launch()
         evaluation_metadata = finding_evaluation_metadata(trainer.val_data_loader.dataset)
-        load_checkpoint(trainer, checkpoint, use_pretrained)
+        load_checkpoint(trainer, checkpoint_path, use_pretrained, checkpoint=checkpoint)
+        del checkpoint
         match_config = MatchConfig(
             background_label=int(analysis.get("background_label", getattr(params, "background_label", -1))),
             iou_threshold=float(analysis.get("match_iou_threshold", getattr(params, "match_iou_threshold", 0.5))),
@@ -663,6 +649,7 @@ def main() -> None:
         if getattr(params, "reader_type", None) == "hdf5" and momentum_scale != 1.0:
             raise ValueError("HDF5 momentum targets are already in GeV/c")
         save_points = bool(analysis.get("save_per_point_predictions", False)) or args.save_per_point_predictions
+        coord_system = getattr(params, "coord_system", "eta")
 
         if args.assignment_thresholds is not None:
             run_threshold_sweep(
@@ -697,12 +684,7 @@ def main() -> None:
                 grouped = grouped.reshape(b, -1, c)
                 valid_mask = grouped[..., 0] != -100
                 model_input = representation_input(grouped, batch, trainer.params)
-                if bool(analysis.get("use_pretrained_backbone", False)):
-                    _, pre_embed, _ = trainer.model(model_input, return_z=True)
-                    feature = torch.stack(pre_embed)
-                    pred_dict = trainer.down_model(model_input, feature, pretrain=True, padding_mask=valid_mask)
-                else:
-                    pred_dict = trainer.down_model(model_input, feature=None, padding_mask=valid_mask)
+                pred_dict = trainer.predict_batch(model_input, valid_mask, pretrain=use_pretrained)
                 outputs = {
                     "pred_probs": pred_dict["class_probs"],
                     "pred_masks": pred_dict["mask_probs"].permute(0, 2, 1),
@@ -776,7 +758,7 @@ def main() -> None:
                                     "pred_signal": bool(evaluated_signal[point_idx]),
                                     "native_pred_label": int(method_pred[point_idx]),
                                     "native_pred_signal": bool(method_pred_signal[point_idx]),
-                                    "eta": float(coords[point_idx, 0]),
+                                    coord_system: float(coords[point_idx, 0]),
                                     "phi": float(coords[point_idx, 1]) if coords.shape[1] > 1 else None,
                                     "r": float(coords[point_idx, 2]) if coords.shape[1] > 2 else None,
                                 })
@@ -814,8 +796,10 @@ def main() -> None:
             "analysis_tag": analysis.get("analysis_tag"),
             "model_yaml": os.path.abspath(analysis["model_yaml"]),
             "model_config": analysis["model_config"],
-            "checkpoint": str(checkpoint),
-            "use_pretrained_backbone": bool(analysis.get("use_pretrained_backbone", False)),
+            "checkpoint": str(checkpoint_path),
+            "use_pretrained_backbone": use_pretrained,
+            "backbone_options": trainer.backbone_options,
+            "backbone_sha256": trainer.backbone_sha256,
             "track_target_mode": str(getattr(params, "track_target_mode", "signal_only")),
             "validation_ari_mode": str(getattr(params, "validation_ari_mode", "signal")),
             "metric_view": "native",

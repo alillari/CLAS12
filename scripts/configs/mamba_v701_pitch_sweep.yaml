@@ -98,7 +98,6 @@ scale_w64_d12_v701pitch:
   grad_clip_value: 1.0869938178631702
   n_eval_steps: 1000
   max_val_batches: 1000
-  use_wandb: true
   save_version: scale_w64_d12_v701pitch
 
 scale_w128_d12_v701pitch:
@@ -139,7 +138,6 @@ scale_w128_d12_v701pitch:
   grad_clip_value: 1.0869938178631702
   n_eval_steps: 1000
   max_val_batches: 1000
-  use_wandb: true
   save_version: scale_w128_d12_v701pitch
 
 scale_w256_d12_v701pitch:
@@ -180,7 +178,6 @@ scale_w256_d12_v701pitch:
   grad_clip_value: 1.0869938178631702
   n_eval_steps: 1000
   max_val_batches: 1000
-  use_wandb: true
   save_version: scale_w256_d12_v701pitch
 
 scale_w512_d12_v701pitch:
@@ -221,7 +218,6 @@ scale_w512_d12_v701pitch:
   grad_clip_value: 1.0869938178631702
   n_eval_steps: 1000
   max_val_batches: 1000
-  use_wandb: true
   save_version: scale_w512_d12_v701pitch
 
 scale_w1024_d12_v701pitch:
@@ -262,7 +258,6 @@ scale_w1024_d12_v701pitch:
   grad_clip_value: 1.0869938178631702
   n_eval_steps: 1000
   max_val_batches: 1000
-  use_wandb: true
   save_version: scale_w1024_d12_v701pitch
 
 scale_w1536_d12_v701pitch:
@@ -303,5 +298,4 @@ scale_w1536_d12_v701pitch:
   grad_clip_value: 1.0869938178631702
   n_eval_steps: 1000
   max_val_batches: 1000
-  use_wandb: true
   save_version: scale_w1536_d12_v701pitch

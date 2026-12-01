@@ -10,9 +10,9 @@ import torch.nn as nn
 
 import torch
 from fm4npp.utils import *
+from fm4npp.geometric_target import geometric_target_indices
 # NOTE (CLAS12): Voxelizer/HRS removed entirely — replaced by Hilbert band ordering.
 # from .voxelizer import *   # (no longer used)
-from fm4npp.geometric_target import geometric_target_indices
 from fm4npp.hilbert import DEFAULT_HILBERT_GRID, validate_hilbert_grid, clas12_band_hilbert_order, assign_clas12_layer
 
 from torch.utils.data import DataLoader, Dataset
@@ -27,7 +27,7 @@ torch.manual_seed(42)
 
 def knn_later_indices_batch(A, k, r_col=2):
     """
-    A: Tensor (B, N, 3) = (batch, points, [eta, phi, r]). r is column r_col (=2),
+    A: Tensor (B, N, 3) = (batch, points, [eta or theta, phi, r]). r is column r_col (=2),
        in NORMALIZED units matching apply_norm's r_lim.
     k: number of prediction slots per point.
 
@@ -136,12 +136,13 @@ class TPCBatchDataset(Dataset):
                  knn_rule = 'distance'):
         
         self.hilbert_angular_grid = validate_hilbert_grid(hilbert_angular_grid)
+        self.coord_system = coord_system
+        self.angular_lim = cvt_angular_limits(coord_system)
         if knn_rule not in ('distance', 'geometric'):
             raise ValueError(f"Unknown knn_rule {knn_rule!r}")
         if knn_rule == 'geometric' and num_pred_points != 1:
             raise ValueError("The geometric target requires klen=1")
         self.knn_rule = knn_rule
-        self.coord_system = coord_system
         self.band_classification = band_classification
         self.use_aux_features = use_aux_features
         assert aux_extra_feature in ('length', 'pitch', 'both')
@@ -185,7 +186,6 @@ class TPCBatchDataset(Dataset):
         self.space_filling_curve = space_filling_curve
         
         # for normalization (CLAS12 values — see CLAS12_CHANGES.md)
-        self.eta_lim = cvt_angular_limits(coord_system)
         self.phi_lim = {'min':-torch.pi, 'max':torch.pi}
         self.r_lim = {'min': 6.0, 'max': 23.0}
         # [NEW] physical_length_cm normalization range -- from real measured
@@ -250,17 +250,17 @@ class TPCBatchDataset(Dataset):
         return arr * (max_ - min_) + min_       
     
     def apply_norm(self, features):
-        # CLAS12: 3 columns [eta, phi, r], no energy.
+        # CLAS12: 3 columns [eta or theta, phi, r], no energy.
         fnorm = features.clone()
-        fnorm[..., 0] = self.minmax_normalize(fnorm[..., 0], self.eta_lim['max'], self.eta_lim['min'])
+        fnorm[..., 0] = self.minmax_normalize(fnorm[..., 0], self.angular_lim['max'], self.angular_lim['min'])
         fnorm[..., 1] = self.minmax_normalize(fnorm[..., 1], self.phi_lim['max'], self.phi_lim['min'])
         fnorm[..., 2] = self.minmax_normalize(fnorm[..., 2], self.r_lim['max'], self.r_lim['min'])
         return fnorm
     
     def apply_unnorm(self, features):
-        # CLAS12: 3 columns [eta, phi, r], no energy.
+        # CLAS12: 3 columns [eta or theta, phi, r], no energy.
         fnorm = features.clone()
-        fnorm[..., 0] = self.minmax_unnormalize(fnorm[..., 0], self.eta_lim['max'], self.eta_lim['min'])
+        fnorm[..., 0] = self.minmax_unnormalize(fnorm[..., 0], self.angular_lim['max'], self.angular_lim['min'])
         fnorm[..., 1] = self.minmax_unnormalize(fnorm[..., 1], self.phi_lim['max'], self.phi_lim['min'])
         fnorm[..., 2] = self.minmax_unnormalize(fnorm[..., 2], self.r_lim['max'], self.r_lim['min'])
         return fnorm
@@ -424,12 +424,8 @@ class TPCBatchDataset(Dataset):
             if self.use_aux_features:
                 aux_features = aux_features[:, window]
 
-        ## To polar representation — CLAS12: input is 3-column (x,y,z), no energy.
-        ## cartesian_to_polar_batched returns [eta, phi, r].
+        # Convert CLAS12 xyz centers to detector coordinates and normalize them.
         polar_features = cartesian_to_detector_batched(features, self.coord_system)
-        # NOTE (CLAS12): no energy column to split off / re-concat.
-
-        ## Normalize the polar representation -> [eta, phi, r] all in ~[0,1]
         if self.normalize:
             norm_features = self.apply_norm(polar_features)
         else:
@@ -450,10 +446,10 @@ class TPCBatchDataset(Dataset):
             knearest_points = knn_later_indices_batch(norm_features, k=self.num_pred_points)
         norm_target = target[:, ind]
         
-        # CLAS12 ordering: exact-layer-band radius grouping + 2D Hilbert over (phi, eta)
+        # CLAS12 ordering: exact-layer-band radius grouping + 2D Hilbert over the normalized angles
         # within each band. Replaces both the old space_filling (rescale_serialize_Rlast)
         # and voxelize (Voxelizer HRS) branches entirely.
-        nf = norm_features.squeeze(0)  # (N, 3) = [eta, phi, r]
+        nf = norm_features.squeeze(0)  # (N, 3) = [eta or theta, phi, r]
         zsorter = clas12_band_hilbert_order(
             phi=nf[:, 1],
             eta=nf[:, 0],
@@ -478,7 +474,7 @@ class TPCBatchDataset(Dataset):
         # each kNNN neighbor target with its integer band index (0-5), so the
         # trainer can use cross-entropy on the band while keeping (eta, phi)
         # continuous. Padding (-100) is preserved as -100 (CE ignore_index).
-        # knearest_points layout: (N, k*3) = [eta, phi, r] per neighbor.
+        # knearest_points layout: (N, k*3) = [eta or theta, phi, r] per neighbor.
         if self.band_classification:
             kn = knearest_points.reshape(-1, self.num_pred_points, 3)  # (N, k, 3)
             r_col = kn[..., 2]

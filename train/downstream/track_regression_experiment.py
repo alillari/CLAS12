@@ -22,9 +22,12 @@ sys.path.insert(0, str(REPO_ROOT))
 sys.path.insert(0, str(DOWNSTREAM_DIR))
 
 from fm4npp.models.mamba_config import backbone_version, adapter_options
-from fm4npp.pretrained import configure_pretrained_backbone
+from train.downstream.backbone_attachment import (
+    apply_attachment_overrides, configure_attachment, uses_frozen_backbone,
+)
 from fm4npp.utils import YParams
 from fm4npp.artifact_paths import artifact_path
+from train.downstream.regression_features import regression_encoding_config
 from train.downstream.regression_utils import validate_regression_training
 from train.downstream.validation_config import configure_validation
 from train.downstream.physics_checkpoints import MOMENTUM_TASKS, resolve_config as resolve_physics_config, selection_mode
@@ -55,6 +58,10 @@ class TrackRegressionExperimentConfig:
     artifact_summary: str | None = None
     resolved_config_path: str | None = None
     seed: int | None = None
+    backbone_source: str | None = None
+    backbone_readout: str | None = None
+    backbone_init_seed: int | None = None
+    backbone_matmul_precision: str | None = None
 
 
 def set_global_seed(seed: int | None, deterministic: bool = False) -> None:
@@ -135,7 +142,8 @@ def resolve_params(config: TrackRegressionExperimentConfig) -> YParams:
     if config.seed is not None:
         params["seed"] = int(config.seed)
 
-    configure_pretrained_backbone(
+    apply_attachment_overrides(params, config)
+    configure_attachment(
         params, enabled=config.usepretrain, checkpoint=config.pretrained_ckpt,
         backbone=config.backbone, catalog=config.backbone_catalog, root=config.backbone_root,
     )
@@ -176,10 +184,11 @@ def train_experiment(
         _write_json(config.resolved_config_path, params.params)
 
     trainer = DownstreamTrainer(params, config)
+    use_backbone = uses_frozen_backbone(params, trainer.backbone_options)
     try:
         trainer.launch()
         trainer.train(
-            pretrain=bool(params.pretrained_ckpt),
+            pretrain=use_backbone,
             train_from_checkpoint=False,
             checkpoint_path=None,
             optuna_trial=optuna_trial,
@@ -203,7 +212,10 @@ def train_experiment(
             "config": config.config,
             "run_num": config.run_num,
             "yaml_config": os.path.abspath(config.yaml_config),
-            "usepretrain": bool(params.pretrained_ckpt),
+            "usepretrain": use_backbone,
+            "backbone_options": trainer.backbone_options,
+            "backbone_sha256": getattr(trainer, "backbone_sha256", None),
+            "backbone_reference_sha256": getattr(trainer, "backbone_reference_sha256", None),
             "pretrained_ckpt": params.pretrained_ckpt,
             "pretrained_backbone": getattr(params, "pretrained_backbone", None),
             "experiment_dir": getattr(params, "experiment_dir", None),
@@ -227,6 +239,8 @@ def train_experiment(
             "backbone_version": backbone_version(params),
             "adapter_version": adapter_options(params)["adapter_version"],
             "adapter_ssm_initialization": trainer.adapter_ssm_initialization,
+            "adapter_initialization_seed": trainer.adapter_initialization_seed,
+            "backbone_encoding": regression_encoding_config(params),
             "hostname": socket.gethostname(),
             "git_commit": git_commit(),
             "data_root": json_safe(getattr(params, "data_root", None)),

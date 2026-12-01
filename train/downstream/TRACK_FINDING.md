@@ -126,3 +126,43 @@ uses `test` by default and requires a target momentum scale of 1 for GeV/c.
 Campaign analysis rendering selects this scale from the effective HDF5 reader,
 including manifest and run training overrides. Explicit analysis overrides take
 precedence; incompatible HDF5 momentum units are rejected by evaluation.
+
+## Frozen backbone controls
+
+Track finding can use a pretrained checkpoint or a frozen random draw of the
+same architecture. The backbone source and attachment are independent. Set
+these options in the model YAML or pass the corresponding hyphenated options
+to `train/downstream/train_track_finding.py`.
+
+| Setting | Values |
+| --- | --- |
+| `backbone_source` | `adapter_only`, `checkpoint`, `random`, or `checkpoint_embed_random_body`. The last option loads just the reference checkpoint's coordinate embedder. When omitted, a selected checkpoint implies `checkpoint`, and a recipe without one uses `adapter_only`. |
+| `backbone_readout` | `layer_mixture` (default) learns a softmax over accumulated residual states. `final_normalized` reads the tensor sent to the Mamba pretraining prediction layer. |
+| `backbone_init_seed` | A required, independent seed for both random sources. Mamba1 applies the legacy pretraining bias and norm initialization. Mamba3 retains its native block initialization and constructs the prediction layer at its configured width. |
+| `backbone_matmul_precision` | `highest`, `high`, or `medium`. An explicit value controls float32 matrix multiplication and disables outer autocast only during backbone extraction. Random sources and the final-normalized readout default to `highest`. |
+
+To compare a frozen random encoder with the pretrained encoder, use the same
+backbone architecture, input layout and serialization, adapter seed, event
+rosters, attachment, and precision. For example, use a common Mamba3 model
+recipe with `--backbone-readout final_normalized --backbone-matmul-precision
+highest --seed 42`. For the pretrained arm pass `--backbone-source checkpoint
+--pretrained_ckpt /path/to/backbone.tar`. For the randomized arm pass
+`--backbone-source random --backbone-init-seed 101`. The random arm can also
+take the reference checkpoint to recover its architecture and input settings.
+It constructs a fresh frozen state from the seed. Use
+`checkpoint_embed_random_body` with that reference to hold the embedder fixed.
+
+Evaluate with `train/downstream/eval/evaluate_track_finding.py` and the same
+model/geometry configuration. The adapter checkpoint supplies its backbone
+source, attachment, seed, and precision. Supply the reference checkpoint in
+the analysis YAML or model YAML when the selected source needs it. Evaluation
+checks the loaded checkpoint hash or realized random tensor fingerprint.
+Matching random fingerprints require the training runtime's initialization
+implementation and PyTorch RNG. The legacy `use_pretrained_backbone` analysis
+flag means use a frozen encoder for these checkpoints and can be omitted.
+
+Historical finder heads with a full layer mixture continue to use their
+original attachment. The November 26 conventional-audit metadata identifies
+its final-layer and randomized checkpoints. The evaluator can read the old
+final-layer heads for inference by removing their fixed singleton mixing
+coefficient. Use native checkpoints to resume optimizer state.

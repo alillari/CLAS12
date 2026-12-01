@@ -1,0 +1,135 @@
+"""Exercise the shared attachment in classification and regression training/evaluation."""
+
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from types import SimpleNamespace
+import unittest
+
+import torch
+from torch import nn
+from ruamel.yaml import YAML
+
+from fm4npp.models.mamba_config import build_backbone
+from fm4npp.utils import YParams
+from train.downstream.backbone_attachment import (
+    attachment_metadata, build_random_control, configure_attachment, configure_attachment_for_evaluation,
+    read_backbone_features, validate_attachment_metadata,
+)
+from train.downstream.point_classification_trainer import DownstreamTrainer as Classifier
+from train.downstream.track_regression_trainer import DownstreamTrainer as Regressor, build_regression_head
+
+
+class AttachmentTests(unittest.TestCase):
+    def setUp(self):
+        torch.set_num_threads(1)
+
+    @staticmethod
+    def params(directory, **updates):
+        path = Path(directory) / "model.yaml"
+        with path.open("w") as stream:
+            YAML().dump({"fixture": dict(
+                backbone_version="mamba1", embed_dim=32, num_layers_backbone=2, klen=1,
+                embed_method="pos_only", pe_method="nerf", num_output_classes=3,
+                num_embedder_layers=0, adapter_version="transformer", adapter_embed_dim=32,
+                backbone_batch_padding=3, backbone_sequence_padding=7, use_attention_head=False,
+                hilbert_angular_grid="unit_v2", dropout=0., **updates,
+            )}, stream)
+        return YParams(str(path), "fixture")
+
+    def test_hybrid_replays_embedder_and_random_body(self):
+        with TemporaryDirectory() as directory:
+            params = self.params(directory, backbone_source="random", backbone_init_seed=42)
+            path = Path(directory) / "pretrain.tar"
+            reference = build_backbone(params)
+            ref_state = reference.state_dict()
+            for name, tensor in ref_state.items():
+                if name.startswith("embedder.") and tensor.is_floating_point():
+                    tensor.fill_(.375)
+            self.assertTrue(any(name.startswith("embedder.") for name in ref_state))
+            torch.save({"model_state": ref_state, "hilbert_angular_grid": "unit_v2"}, path)
+            random_options = configure_attachment(params)
+            random, random_hash, _ = build_random_control(params, random_options, reference)
+
+            params["backbone_source"] = "checkpoint_embed_random_body"
+            options = configure_attachment(params, checkpoint=str(path))
+            hybrid, state_hash, ref_hash = build_random_control(params, options, reference)
+            self.assertNotEqual(random_hash, state_hash)
+            for name, tensor in hybrid.state_dict().items():
+                expected = ref_state if name.startswith("embedder.") else random.state_dict()
+                torch.testing.assert_close(tensor, expected[name], rtol=0, atol=0)
+
+            trainer = SimpleNamespace(backbone_options=options, backbone_sha256=state_hash,
+                                      backbone_reference_sha256=ref_hash)
+            checkpoint = attachment_metadata(trainer)
+            restored = self.params(directory)
+            self.assertEqual(configure_attachment_for_evaluation(
+                restored, checkpoint, checkpoint=str(path),
+            ), options)
+            self.assertEqual(restored.params["backbone_init_seed"], 42)
+            validate_attachment_metadata(checkpoint, trainer)
+            with self.assertRaisesRegex(ValueError, "backbone_reference_sha256"):
+                validate_attachment_metadata({**checkpoint, "backbone_reference_sha256": "wrong"}, trainer)
+
+    def test_classifier_and_regressor_update_and_replay_both_readouts(self):
+        with TemporaryDirectory() as directory:
+            for readout in ("layer_mixture", "final_normalized"):
+                with self.subTest(readout=readout):
+                    params = self.params(directory, backbone_source="random", backbone_init_seed=42,
+                                         backbone_readout=readout)
+                    options = configure_attachment(params)
+                    backbone = build_backbone(params)
+                    # Deterministic CPU residual blocks exercise the backbone forward API
+                    # without requiring the CUDA selective-scan implementation.
+                    backbone.mamba_layers = nn.ModuleList(nn.Linear(32, 32) for _ in range(2))
+                    backbone.eval().requires_grad_(False)
+                    points = torch.rand(4, 5, 3)
+                    points[1, -2:] = -100
+                    mask = points[..., 0] != -100
+                    expected = read_backbone_features(backbone, points, options)
+
+                    for trainer_type in (Classifier, Regressor):
+                        with self.subTest(task=trainer_type.__module__):
+                            trainer = object.__new__(trainer_type)
+                            trainer.params, trainer.device, trainer.model = params, "cpu", backbone
+                            trainer.backbone_options = options
+                            trainer.regression_target_stats = {"mean": None, "std": None}
+                            if trainer_type is Classifier:
+                                head = trainer.build_head()
+
+                                def predict():
+                                    return trainer.predict_batch(points, mask, pretrain=True)["pred_logits"]
+
+                                build_head = trainer.build_head
+                            else:
+                                head = trainer.down_model = build_regression_head(trainer)
+                                torch.testing.assert_close(trainer._backbone_features(points), expected)
+
+                                def predict():
+                                    features = trainer._backbone_features(points)
+                                    return trainer.down_model(
+                                        points, features, pretrain=True, padding_mask=mask,
+                                    )["pred_regression"]
+
+                                def build_head():
+                                    return build_regression_head(trainer)
+
+                            optimizer = torch.optim.AdamW(head.parameters(), lr=0.01)
+                            training_prediction = predict()
+                            self.assertTrue(torch.isfinite(training_prediction).all())
+                            training_prediction.square().mean().backward()
+                            self.assertTrue(all(p.grad is None for p in backbone.parameters()))
+                            if readout == "layer_mixture":
+                                self.assertIsNotNone(head.weighted_avg_weights.grad)
+                            else:
+                                self.assertNotIn("weighted_avg_weights", head.state_dict())
+                            optimizer.step()
+                            head.eval()
+                            selected = predict().detach()
+                            restored = build_head().eval()
+                            restored.load_state_dict(head.state_dict(), strict=True)
+                            trainer.down_model = restored
+                            torch.testing.assert_close(predict(), selected, rtol=0, atol=0)
+
+
+if __name__ == "__main__":
+    unittest.main()

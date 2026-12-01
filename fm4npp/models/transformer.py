@@ -144,7 +144,9 @@ class TransformerGPT(nn.Module):
         self.norm = nn.LayerNorm(embed_dim)
         self.output_layer = nn.Linear(embed_dim, klen * 3)
 
-    def forward(self, x, return_z=False, padding_mask=None):
+    def forward(self, x, return_z=False, padding_mask=None, *, return_final=False):
+        if return_z and return_final:
+            raise ValueError("Choose either layer states or the final normalized state")
         inferred = x[..., 0] != -100
         mask = inferred if padding_mask is None else valid_mask(x, padding_mask) & inferred
         x = x.masked_fill(~mask[..., None], 0.)
@@ -155,4 +157,7 @@ class TransformerGPT(nn.Module):
             features.append(x)
         if return_z:
             return None, features, pos.masked_fill(~mask[..., None], 0.)
-        return self.output_layer(self.norm(x)).masked_fill(~mask[..., None], 0.)
+        x = self.norm(x)
+        if return_final:
+            return x
+        return self.output_layer(x).masked_fill(~mask[..., None], 0.)

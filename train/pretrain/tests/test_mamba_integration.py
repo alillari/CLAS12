@@ -1,12 +1,13 @@
 """Compatibility with the current pretraining integration and historical optimizers."""
 
+import csv
 import os
 import pickle
 import tempfile
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import Mock, patch
+from unittest.mock import patch
 
 import torch
 import yaml
@@ -60,11 +61,28 @@ class PretrainingIntegrationTest(unittest.TestCase):
             make_trainer(root, "transformer")
             with self.assertRaisesRegex(ValueError, "Checkpoint Hilbert grid"):
                 make_trainer(root, "transformer", hilbert_angular_grid="legacy_v1")
+            del saved["backbone_config"]["coord_system"]
+            torch.save(saved, trainer.checkpoint_path)
+            make_trainer(root, "transformer")
+            with self.assertRaisesRegex(ValueError, "coordinate system"):
+                make_trainer(root, "transformer", coord_system="theta")
             del saved["hilbert_angular_grid"]
             torch.save(saved, trainer.checkpoint_path)
             with self.assertRaisesRegex(ValueError, "Unmarked historical checkpoints"):
                 make_trainer(root, "transformer")
             make_trainer(root, "transformer", hilbert_angular_grid="legacy_v1")
+
+    def test_theta_checkpoint_requires_matching_coordinates_to_resume(self):
+        with tempfile.TemporaryDirectory() as root:
+            trainer = make_trainer(root, "transformer", coord_system="theta")
+            trainer.save_checkpoint(trainer.checkpoint_path)
+            selection = {"checkpoint": trainer.checkpoint_path}
+            self.assertEqual(resolve_backbone(selection)["config"]["coord_system"], "theta")
+            make_trainer(root, "transformer", coord_system="theta")
+            with self.assertRaisesRegex(ValueError, "coordinate system"):
+                make_trainer(root, "transformer")
+            with self.assertRaisesRegex(ValueError, "Conflicting backbone settings"):
+                resolve_backbone({**selection, "config": {"coord_system": "eta"}})
 
     def test_geometric_chord_and_checkpoint_contract(self):
         with tempfile.TemporaryDirectory() as root:
@@ -231,19 +249,17 @@ class PretrainingIntegrationTest(unittest.TestCase):
                     torch.testing.assert_close(resumed.model.state_dict()[name], value,
                                                rtol=0, atol=0)
 
-
-    def test_offline_wandb_logging_is_preserved(self):
-        tracking = Mock()
-        with tempfile.TemporaryDirectory() as directory, patch.dict(os.environ), \
-                patch.object(pretrain, "_WANDB_AVAILABLE", True), \
-                patch.object(pretrain, "wandb", tracking, create=True):
-            trainer = make_trainer(directory, use_wandb=True)
-            trainer.train_one_epoch()
-            self.assertEqual(os.environ["WANDB_MODE"], "offline")
-            tracking.init.assert_called_once()
-            self.assertEqual(tracking.init.call_args.kwargs["dir"], str(Path(directory) / "wandb"))
-            keys = {key for call in tracking.log.call_args_list for key in call.args[0]}
-            self.assertTrue({"train/loss", "train/lr", "val/loss"} <= keys)
+    def test_launch_writes_local_training_and_validation_metrics(self):
+        with tempfile.TemporaryDirectory() as directory:
+            trainer = make_trainer(directory, "transformer", max_epochs=1, total_steps=1)
+            trainer.launch()
+            with open(trainer.globalfile, newline="") as stream:
+                train, val = csv.DictReader(stream)
+            self.assertEqual((train["split"], val["split"]), ("train", "val"))
+            self.assertEqual((train["step"], val["step"]), ("1", "1"))
+            self.assertGreaterEqual(float(train["loss"]), 0.)
+            self.assertEqual(float(val["loss"]), trainer.logs["val_loss"].item())
+            self.assertEqual(float(train["lr"]), trainer.scheduler.get_lr()[0])
 
     @unittest.skipUnless(HAS_MAMBA3, "Mamba3 is optional")
     def test_mamba3_mup_scales_matrix_groups_and_keeps_no_decay(self):

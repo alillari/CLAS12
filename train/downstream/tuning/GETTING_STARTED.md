@@ -209,5 +209,5 @@ be chosen consistently. For a frozen-backbone comparison, use the
 Optuna flags to its momentum builder. Check backbone compatibility and evaluate
 recipe transfer rather than assuming an AdapterOnly optimum transfers.
 
-For schedule alternatives, pruning, W&B and output layout, see the
+For schedule alternatives, pruning and output layout, see the
 [tuning reference](README.md).

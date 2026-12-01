@@ -8,7 +8,7 @@ from fm4npp.models.rmsnorm import RMSNorm
 
 
 class MambaGPT(nn.Module):
-    def __init__(self, embed_dim=512, num_layers=12, d_state=64, d_conv=4, expand=2, klen=10, dropout = 0.2, embed_method='add', pe_method = 'nerf', pos_dim=3, aux_dim=4, *, block_kwargs=None, block_version="mamba2"):
+    def __init__(self, embed_dim=512, num_layers=12, d_state=64, d_conv=4, expand=2, klen=10, dropout = 0.2, embed_method='add', pe_method = 'nerf', pos_dim=3, aux_dim=4, *, block_kwargs=None, block_version="mamba2", output_dim=None):
         super().__init__()
         assert embed_method in ['concat', 'add', 'pos_only', 'pos_plus_aux']
         self.embed_dim = embed_dim
@@ -38,7 +38,7 @@ class MambaGPT(nn.Module):
                            nn.Dropout(dropout)) 
              for _ in range(num_layers)]
         )
-        self.output_layer = nn.Linear(embed_dim, klen * 3)
+        self.output_layer = nn.Linear(embed_dim, klen * 3 if output_dim is None else output_dim)
         self.norm = RMSNorm(embed_dim)
 
     def change_maskval(self, x, init_val = -100, target_val = 0):
@@ -46,7 +46,9 @@ class MambaGPT(nn.Module):
         out[out == init_val] = target_val
         return out
         
-    def forward(self, x, return_z = False):
+    def forward(self, x, return_z=False, *, return_final=False):
+        if return_z and return_final:
+            raise ValueError("Choose residual states or the final normalized state")
         in_scale, out_scale = 1.0, 1.0
         x = self.change_maskval(x) # for training stability
         x, pos = self.embedder(x)  # Add slight noise
@@ -57,31 +59,19 @@ class MambaGPT(nn.Module):
         for layer in self.mamba_layers:
             z = layer(x)
             x = z + x
-            # [FIX] was: feature.append(z) BEFORE the residual add -- this
-            # captured only each layer's isolated adjustment (delta), not
-            # the network's actual accumulated hidden state at that depth.
-            # Confirmed via a direct comparison (closed-form ridge regression
-            # against real momentum, standardized features): the accumulated
-            # state gives a stable R^2 ~0.82 across the last 5 layers, vs. an
-            # erratic 0.23-0.74 for the isolated delta. Downstream adapters
-            # consuming return_z=True (e.g. the momentum head's weighted
-            # layer-average) were working with the weaker, disconnected
-            # signal instead of the network's real internal representation.
-            #
-            # SAFE for existing checkpoints and pretraining: this only changes
-            # what gets appended to the `feature` list returned when
-            # return_z=True is explicitly requested. The real training/
-            # inference path (return_z=False, the else branch below) computes
-            # `x` identically either way -- no weights, parameter names, or
-            # the normal forward pass are affected. Existing checkpoints load
-            # and reproduce their original behavior unchanged.
-            feature.append(x)
+            # Downstream feature policy: expose accumulated residual states.
+            # Capturing z instead exposes only the block's residual update.
+            # This choice leaves pretraining predictions unchanged, but adapters
+            # trained with one feature policy are not interchangeable with the other.
+            if return_z:
+                feature.append(x)
             
         if return_z:
             return None, feature, pos
-        else:
-            x = self.norm(x)
-            return self.output_layer(x) * out_scale
+        x = self.norm(x)
+        if return_final:
+            return x
+        return self.output_layer(x) * out_scale
 
 
 class Mamba1GPT(nn.Module):
@@ -120,7 +110,9 @@ class Mamba1GPT(nn.Module):
         out = x.clone()
         out[out == init_val] = target_val
         return out
-    def forward(self, x, return_z = False):
+    def forward(self, x, return_z=False, *, return_final=False):
+        if return_z and return_final:
+            raise ValueError("Choose residual states or the final normalized state")
         in_scale, out_scale = 1.0, 1.0
         x = self.change_maskval(x) # for training stability
         x, pos = self.embedder(x)  # Add slight noise
@@ -129,31 +121,18 @@ class Mamba1GPT(nn.Module):
         for layer in self.mamba_layers:
             z = layer(x)
             x = z + x
-            # [FIX] was: feature.append(z) BEFORE the residual add -- this
-            # captured only each layer's isolated adjustment (delta), not
-            # the network's actual accumulated hidden state at that depth.
-            # Confirmed via a direct comparison (closed-form ridge regression
-            # against real momentum, standardized features): the accumulated
-            # state gives a stable R^2 ~0.82 across the last 5 layers, vs. an
-            # erratic 0.23-0.74 for the isolated delta. Downstream adapters
-            # consuming return_z=True (e.g. the momentum head's weighted
-            # layer-average) were working with the weaker, disconnected
-            # signal instead of the network's real internal representation.
-            #
-            # SAFE for existing checkpoints and pretraining: this only changes
-            # what gets appended to the `feature` list returned when
-            # return_z=True is explicitly requested. The real training/
-            # inference path (return_z=False, the else branch below) computes
-            # `x` identically either way -- no weights, parameter names, or
-            # the normal forward pass are affected. Existing checkpoints load
-            # and reproduce their original behavior unchanged.
-            feature.append(x)
-        #feature.append(x)
+            # Downstream feature policy: expose accumulated residual states.
+            # Capturing z instead exposes only the block's residual update.
+            # This choice leaves pretraining predictions unchanged, but adapters
+            # trained with one feature policy are not interchangeable with the other.
+            if return_z:
+                feature.append(x)
         if return_z:
             return None, feature, pos
-        else:
-            x = self.norm(x)
-            return self.output_layer(x) * out_scale
+        x = self.norm(x)
+        if return_final:
+            return x
+        return self.output_layer(x) * out_scale
 
 
 class Mamba3GPT(MambaGPT):
@@ -161,7 +140,7 @@ class Mamba3GPT(MambaGPT):
 
     def __init__(self, embed_dim=512, num_layers=12, d_state=128, d_conv=4,
                  expand=2, klen=10, dropout=0.2, embed_method="add",
-                 pe_method="nerf", pos_dim=3, aux_dim=4, *, block_kwargs=None):
+                 pe_method="nerf", pos_dim=3, aux_dim=4, *, block_kwargs=None, output_dim=None):
         super().__init__(embed_dim, num_layers, d_state, d_conv, expand, klen,
                          dropout, embed_method, pe_method, pos_dim, aux_dim,
-                         block_version="mamba3", block_kwargs=block_kwargs)
+                         block_version="mamba3", block_kwargs=block_kwargs, output_dim=output_dim)

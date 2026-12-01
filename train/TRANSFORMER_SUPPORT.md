@@ -61,7 +61,7 @@ adding these configurations.
 The normal forward returns `(batch, sequence, klen * 3)` predictions.
 `return_z=True` returns `(None, per_layer_features, coordinate_embedding)`, with
 the accumulated hidden state after each residual block, as downstream layer
-mixing expects. Training, validation, optional muP width scaling, offline W&B,
+mixing expects. Training, validation, optional muP width scaling,
 and optimizer/scheduler resume use the existing trainer. Its epoch-level resume
 cursor limitations remain unchanged.
 

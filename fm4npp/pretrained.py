@@ -212,6 +212,8 @@ def resolve_backbone(selection, *, catalog=None, root=None, fallback=None):
         if isinstance(config[key], bool) or int(config[key]) != config[key] or int(config[key]) <= 0:
             raise ValueError(f"Backbone {key} must be a positive integer")
         config[key] = int(config[key])
+    if config.get("coord_system", "eta") not in ("eta", "theta"):
+        raise ValueError("Backbone coord_system must be 'eta' or 'theta'")
     if "use_sincos_target" in config and not isinstance(config["use_sincos_target"], bool):
         raise ValueError("use_sincos_target must be a boolean")
     from fm4npp.models.mamba_config import backbone_version

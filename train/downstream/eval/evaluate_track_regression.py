@@ -32,7 +32,6 @@ from fm4npp.particle_metadata import metadata_from_pdg  # noqa: E402
 from evaluation_contract import (  # noqa: E402
     EVALUATION_CONTRACT, CVT_REFERENCE_DEFINITION, configure_entrance_evaluation,
 )
-from model import MambaTrackRegressionHead  # noqa: E402
 from regression_utils import (  # noqa: E402
     SINGLE_TARGET_TASKS,
     project_phi_pair_numpy,
@@ -41,9 +40,9 @@ from regression_utils import (  # noqa: E402
     single_target_to_physical_numpy,
     target_to_cartesian_numpy,
 )
-from train.downstream.regression_dropout import regression_dropout
+from train.downstream.regression_features import regression_precision
 from physics_checkpoints import write_evaluation_summary
-from track_regression_trainer import DownstreamTrainer  # noqa: E402
+from train.downstream.track_regression_trainer import DownstreamTrainer, build_regression_head as build_head  # noqa: E402
 
 
 AUX_LAYOUT = (
@@ -213,31 +212,6 @@ def load_analysis_config(args):
         config["max_samples"] = args.max_samples
     config["analysis_config"] = config_path
     return config
-
-
-def build_head(trainer):
-    params = trainer.params
-    from fm4npp.models.mamba_config import adapter_options, adapter_dimensions
-
-    return MambaTrackRegressionHead(
-        **adapter_options(params), **adapter_dimensions(params),
-        input_dim=params.embed_dim,
-        num_output_dim=params.num_output_classes,
-        d_state=64,
-        d_conv=4,
-        expand=2,
-        num_feature_layers=params.num_layers_backbone,
-        num_embedder_layers=getattr(params, "num_embedder_layers", 0),
-        pooling=getattr(params, "pooling", "mean"),
-        embed_method=params.embed_method,
-        pe_method=params.pe_method,
-        dropout=regression_dropout(params),
-        target_mean=trainer.regression_target_stats["mean"],
-        target_std=trainer.regression_target_stats["std"],
-        input_representation=getattr(params, "input_representation", "center_only"),
-        pos_dim=getattr(params, "pos_dim", 3),
-        aux_dim=getattr(params, "aux_dim", 4),
-    ).to(trainer.device)
 
 
 def first_valid_row(array, valid_columns=None):
@@ -2009,14 +1983,20 @@ def main():
         config["auxiliary_momentum_scale_to_gev"] = 1.0
         if config.get("charge_source", "metadata_or_positive") == "metadata_or_positive":
             config["charge_source"] = "pdg"
-    from fm4npp.pretrained import configure_pretrained_backbone
-    configure_pretrained_backbone(
-        params, enabled=bool(config.get("use_pretrained_backbone")),
+    from train.downstream.backbone_attachment import configure_attachment_for_evaluation, uses_frozen_backbone
+
+    checkpoint = torch.load(config["checkpoint"], map_location="cpu", weights_only=False)
+    requested = config.get("use_pretrained_backbone")
+    if "backbone_options" not in checkpoint and requested is None:
+        requested = False  # Preserve the legacy analysis default.
+    options = configure_attachment_for_evaluation(
+        params, checkpoint, enabled=requested,
         checkpoint=(str(resolve_path(config["pretrained_checkpoint"], config["analysis_config"].parent))
                     if config.get("pretrained_checkpoint") else None),
         backbone=config.get("pretrained_backbone"), catalog=config.get("backbone_catalog"),
         root=config.get("backbone_root"),
     )
+    config["use_pretrained_backbone"] = uses_frozen_backbone(params, options)
     from fm4npp.models.mamba_config import backbone_version
     transformer_only = (getattr(params, "adapter_version", "mamba2") == "transformer"
                         and (not config.get("use_pretrained_backbone")
@@ -2055,7 +2035,10 @@ def main():
     trainer.launch()
     trainer.down_model = build_head(trainer)
     use_pretrained = bool(config["use_pretrained_backbone"])
-    trainer.load_checkpoint(str(config["checkpoint"]), inference=True, use_pretrained_backbone=use_pretrained)
+    trainer.load_checkpoint(
+        str(config["checkpoint"]), inference=True, use_pretrained_backbone=use_pretrained, checkpoint=checkpoint,
+    )
+    del checkpoint
     trainer.down_model.eval()
     trainer.model.eval()
     regression_task = trainer.regression_target_stats["task"]
@@ -2077,7 +2060,7 @@ def main():
     native_adapter_rows = []
     physics_truth_rows = []
     cursor = 0
-    with torch.no_grad():
+    with regression_precision(params), torch.no_grad():
         for batch in tqdm(trainer.val_data_loader, desc="Evaluating tracks"):
             remaining = max_samples - len(records)
             if remaining <= 0:
@@ -2090,9 +2073,9 @@ def main():
             model_input = trainer._representation_input(points, batch)
 
             if use_pretrained:
-                _, embeddings, _ = trainer.model(model_input, return_z=True)
+                features = trainer._backbone_features(model_input)
                 prediction = trainer.down_model(
-                    model_input, torch.stack(embeddings), pretrain=True, padding_mask=mask
+                    model_input, features, pretrain=True, padding_mask=mask
                 )["pred_regression"]
             else:
                 prediction = trainer.down_model(

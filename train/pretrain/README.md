@@ -28,9 +28,21 @@ outward-band coordinate targets. Point cuts and target construction affect the
 training population/objective; preserve them when comparing these recipes.
 
 The shared pretraining and downstream default is `hilbert_angular_grid: unit_v2`.
-It maps normalized phi and eta over the full 1,024-cell axes within each detector
-band. Input coordinates retain their full precision. Outward-neighbor targets
+It maps normalized phi and the first angular coordinate over the full
+1,024-cell axes within each detector band. Input coordinates retain their full
+precision. Outward-neighbor targets
 are computed before the Hilbert permutation and follow their source clusters.
+
+Set `coord_system: theta` in your pretraining YAML profile to use normalized
+polar angle from the detector origin, measured from the positive z axis. The
+normalization maps 32.8° to 0 and 167° to 1. The first coordinate in both the
+inputs and neighbor targets is then theta. Hilbert ordering uses normalized
+theta and phi. Existing profiles default to `coord_system: eta`.
+
+New backbone checkpoints record the coordinate system and resume checks it.
+For a historical theta backbone without this metadata, set
+`coord_system: theta` in the backbone catalog entry when attaching the backbone
+downstream.
 
 To resume or evaluate a historical backbone or adapter, set the model recipe to
 `hilbert_angular_grid: legacy_v1`. This reproduces the original scaling by 10,000
@@ -69,13 +81,9 @@ with a score below 11.83, falling back to the lowest score on any later layer.
 The outermost occupied layer has masked targets. The selector uses cluster
 centers and fixed geometry, independently of cluster ownership and endpoints.
 
-The profile represents the selected center with normalized θ and radius and
-a sine/cosine chord loss for φ. Network θ is measured from the detector origin.
-Both pretraining and adapters use θ limits of 32.8° to 167° and serialize
-on the same normalized angles. A historical θ checkpoint without coordinate
-metadata needs `coord_system: theta` in its backbone catalog entry.
-The distance selector and η input remain the defaults. This profile changes
-the objective and coordinates under the existing optimizer settings.
+The profile selects `coord_system: theta` and uses a sine/cosine chord loss
+for φ. The distance selector remains the default. The profile uses the
+existing optimizer settings.
 
 Other pretraining profiles can opt in with `reader_type: hdf5` and
 `limit_data: false`. The usual geometry options read direction, length and
@@ -141,7 +149,7 @@ Check loss trends and the best validation point. Logged LR describes the
 scheduler; with `use_mup`, rank > 1 parameter groups also receive width scaling
 as explained in the recipe reference. Resume restores compatible optimizer and
 scheduler state, but follows epoch-based data iteration rather than an exact
-mid-epoch cursor. Optional W&B logging in this pretrainer is offline.
+mid-epoch cursor.
 
 New checkpoints include `backbone_config` with the factory's effective settings
 and the configured input contract. The shared [backbone resolver](../PRETRAINED_BACKBONES.md)

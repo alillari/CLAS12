@@ -3,7 +3,8 @@ import torch.nn as nn
 
 from fm4npp.models.embed import *
 from fm4npp.models.rmsnorm import RMSNorm
-from fm4npp.models.mamba_config import build_adapter_layer, apply_adapter_layer
+from fm4npp.models.mamba_config import adapter_options, build_adapter_layer, apply_adapter_layer
+from train.downstream.backbone_attachment import mix_backbone_features
 
 
 class SelfAttentionBlock(nn.Module):
@@ -179,7 +180,10 @@ class MambaAttentionHead(nn.Module):
 
         self.embedder = Embedder(pe_method=pe_method, embed_dim=input_dim,
                                  **(dict(pos_dim=pos_dim, aux_dim=aux_dim) if embed_method == "pos_plus_aux" else {}))
-        self.weighted_avg_weights = nn.Parameter(torch.ones(num_feature_layers))
+        if num_feature_layers == 0:
+            self.register_parameter("weighted_avg_weights", None)
+        else:
+            self.weighted_avg_weights = nn.Parameter(torch.ones(num_feature_layers))
 
     def make_predictions(self, refined_protos, point_features):
         # Prepare prototypes
@@ -260,11 +264,7 @@ class MambaAttentionHead(nn.Module):
             x = x.masked_fill(~padding_mask[..., None], 0.)
         # Input processing
         if pretrain:
-            x = feature.permute(1, 2, 0, 3)
-            weights = torch.softmax(self.weighted_avg_weights, dim=0)
-            # Ensure dtype consistency for einsum operation
-            weights = weights.to(x.dtype)
-            x = torch.einsum('bsnd,n->bsd', x, weights)
+            x = mix_backbone_features(feature, self.weighted_avg_weights)
         else:
             x = self.embedder(x)
             if isinstance(x, tuple):
@@ -336,3 +336,31 @@ class MambaAttentionHead(nn.Module):
             'embedding_pre_projection': embedding_pre_projection,
             'embedding_post_projection': embedding_post_projection
         }
+
+
+def build_finding_head(params, device, *, readout="layer_mixture"):
+    # The trainable tracking decoder uses a fixed latent space.  input_dim is
+    # the pretrained backbone width and is bridged by input_proj.
+    adapter_embed_dim = int(getattr(params, "adapter_embed_dim", 256))
+    return MambaAttentionHead(
+        **adapter_options(params),
+        input_dim=params.embed_dim,
+        embed_dim=adapter_embed_dim,
+        num_layers=int(getattr(params, "num_adapter_layers", 0)),
+        num_embedder_layers=int(getattr(params, "num_embedder_layers", 0)),
+        d_state=int(getattr(params, "adapter_d_state", getattr(params, "d_state", 64))),
+        d_conv=int(getattr(params, "adapter_d_conv", getattr(params, "d_conv", 4))),
+        expand=int(getattr(params, "adapter_expand", getattr(params, "expand", 2))),
+        num_feature_layers=0 if readout == "final_normalized" else params.num_layers_backbone,
+        num_output_dim=adapter_embed_dim,
+        num_prototypes=int(getattr(params, "num_prototypes", params.max_gt_classes)),
+        num_heads=int(getattr(params, "num_heads_decoder", 4)),
+        ffn_dim=int(getattr(params, "ffn_dim", 512)),
+        num_self_attn_layers=int(getattr(params, "num_self_attn_layers", 2)),
+        softmax_mask=bool(getattr(params, "softmax_mask", False)),
+        do_masked_attn=bool(getattr(params, "do_masked_attn", True)),
+        embed_method=getattr(params, "embed_method", "add"),
+        pe_method=getattr(params, "pe_method", "nerf"),
+        pos_dim=int(getattr(params, "pos_dim", 3)), aux_dim=int(getattr(params, "aux_dim", 4)),
+        dropout=float(getattr(params, "downstream_dropout", 0.0)),
+    ).to(device)

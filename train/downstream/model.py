@@ -4,6 +4,7 @@ import torch.nn as nn
 from fm4npp.models.embed import *
 from fm4npp.models.rmsnorm import RMSNorm
 from fm4npp.models.mamba_config import build_adapter_layer, apply_adapter_layer
+from train.downstream.backbone_attachment import mix_backbone_features
 
 
 class RegressionTargetNormalizer(nn.Module):
@@ -134,7 +135,9 @@ class MambaHead(nn.Module):
             raise ValueError(f"Unknown embed_method: {embed_method}")
         self.embedder = embedders[embed_method](pe_method=pe_method, embed_dim=input_dim,
                                                   **(dict(pos_dim=pos_dim, aux_dim=aux_dim) if embed_method == "pos_plus_aux" else {}))
-        self.weighted_avg_weights = nn.Parameter(torch.ones(num_feature_layers))
+        self.register_parameter(
+            "weighted_avg_weights", nn.Parameter(torch.ones(num_feature_layers)) if num_feature_layers else None,
+        )
 
 
     def forward(self, x, feature=None, padding_mask=None, pretrain=False):
@@ -144,11 +147,7 @@ class MambaHead(nn.Module):
             x = x.masked_fill(~padding_mask[..., None], 0.)
         # Input processing
         if pretrain:
-            x = feature.permute(1, 2, 0, 3)
-            weights = torch.softmax(self.weighted_avg_weights, dim=0)
-            # Ensure dtype consistency for einsum operation
-            weights = weights.to(x.dtype)
-            x = torch.einsum('bsnd,n->bsd', x, weights)
+            x = mix_backbone_features(feature, self.weighted_avg_weights)
         else:
             x = self.embedder(x)
             if isinstance(x, tuple):
@@ -284,7 +283,9 @@ class MambaTrackRegressionHead(nn.Module):
             )
         else:
             self.embedder = Embedder(pe_method=pe_method, embed_dim=input_dim)
-        self.weighted_avg_weights = nn.Parameter(torch.ones(num_feature_layers))
+        self.register_parameter(
+            "weighted_avg_weights", nn.Parameter(torch.ones(num_feature_layers)) if num_feature_layers else None,
+        )
 
     def pool(self, x, padding_mask=None):
         """
@@ -320,10 +321,7 @@ class MambaTrackRegressionHead(nn.Module):
                 padding_mask = x[..., 0] != -100
             x = x.masked_fill(~padding_mask[..., None], 0.)
         if pretrain:
-            x = feature.permute(1, 2, 0, 3)
-            weights = torch.softmax(self.weighted_avg_weights, dim=0)
-            weights = weights.to(x.dtype)
-            x = torch.einsum("bsnd,n->bsd", x, weights)
+            x = mix_backbone_features(feature, self.weighted_avg_weights)
         else:
             x = self.embedder(x)
 
@@ -438,7 +436,9 @@ class AttentionHead(nn.Module):
         embedding_pe_method = pe_method if embed_method == "pos_plus_aux" else "nerf"
         self.embedder = Embedder(pe_method=embedding_pe_method, embed_dim=input_dim,
                                  **(dict(pos_dim=pos_dim, aux_dim=aux_dim) if embed_method == "pos_plus_aux" else {}))
-        self.weighted_avg_weights = nn.Parameter(torch.ones(num_feature_layers))
+        self.register_parameter(
+            "weighted_avg_weights", nn.Parameter(torch.ones(num_feature_layers)) if num_feature_layers else None,
+        )
 
 
     def forward(self, x, feature=None, padding_mask=None, pretrain=False):
@@ -448,11 +448,7 @@ class AttentionHead(nn.Module):
             x = x.masked_fill(~padding_mask[..., None], 0.)
         # Input processing
         if pretrain:
-            x = feature.permute(1, 2, 0, 3)
-            weights = torch.softmax(self.weighted_avg_weights, dim=0)
-            # Ensure dtype consistency for einsum operation
-            weights = weights.to(x.dtype)
-            x = torch.einsum('bsnd,n->bsd', x, weights)
+            x = mix_backbone_features(feature, self.weighted_avg_weights)
         else:
             x = self.embedder(x)
             if isinstance(x, tuple):

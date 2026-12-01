@@ -24,7 +24,11 @@ from cosine_annealing_warmup import CosineAnnealingWarmupRestarts # pip install 
 sys.path.append('../..')
 
 from fm4npp.utils import *
-from fm4npp.pretrained import configure_pretrained_backbone, load_pretrained_checkpoint
+from fm4npp.pretrained import load_pretrained_checkpoint
+from train.downstream.backbone_attachment import (
+    RANDOM_SOURCES, attachment_metadata, build_random_control, configure_attachment,
+    feature_layer_count, uses_frozen_backbone, validate_attachment_metadata,
+)
 from train.downstream.input_representation import representation_input, validate_input_representation
 from fm4npp.datasets.dataset import *
 from fm4npp.hilbert import (
@@ -41,12 +45,18 @@ from fm4npp.models.linformer_gpt import LinformerGPT
 from fm4npp.models.embed import *
 from fm4npp.models.rmsnorm import RMSNorm
 from fm4npp.models.mamba2 import Mamba2
-from train.downstream.regression_initialization import initialize_regression_adapter
+from train.downstream.regression_features import (
+    regression_backbone_features, regression_encoding_config, validate_regression_encoding,
+    with_regression_precision,
+)
+from train.downstream.regression_initialization import (
+    initialize_regression_adapter, seeded_adapter_initialization,
+)
 
-from model import *
-from loss import *
-from downstream_util import *
-from regression_utils import (
+from train.downstream.model import *
+from train.downstream.loss import *
+from train.downstream.downstream_util import *
+from train.downstream.regression_utils import (
     load_regression_target_stats,
     regression_output_dim,
     resolve_regression_loss,
@@ -54,7 +64,7 @@ from regression_utils import (
     transform_regression_target_torch,
     validate_regression_checkpoint_inputs,
 )
-from physics_checkpoints import (
+from train.downstream.physics_checkpoints import (
     MOMENTUM_TASKS, resolve_config as resolve_physics_config,
     selection_mode, write_evaluation_summary,
 )
@@ -67,11 +77,28 @@ from train.downstream.regression_dropout import (
 VALIDATION_LOSS_REDUCTION = "mean_over_valid_terms"
 
 
+def build_regression_head(trainer):
+    return MambaTrackRegressionHead(
+        **adapter_options(trainer.params), **adapter_dimensions(trainer.params),
+        input_dim=trainer.params.embed_dim,
+        num_output_dim=trainer.params.num_output_classes, d_state=64, d_conv=4, expand=2,
+        num_feature_layers=feature_layer_count(trainer.params, getattr(trainer, "backbone_options", None)),
+        num_embedder_layers=getattr(trainer.params, "num_embedder_layers", 0),
+        pooling=getattr(trainer.params, "pooling", "mean"),
+        embed_method=trainer.params.embed_method, pe_method=trainer.params.pe_method,
+        dropout=regression_dropout(trainer.params),
+        target_mean=trainer.regression_target_stats["mean"],
+        target_std=trainer.regression_target_stats["std"],
+        input_representation=getattr(trainer.params, "input_representation", "center_only"),
+        pos_dim=getattr(trainer.params, "pos_dim", 3), aux_dim=getattr(trainer.params, "aux_dim", 4),
+    ).to(trainer.device)
+
+
 class DownstreamTrainer():
 
     def __init__(self, params, args):
         require_single_process()
-        configure_pretrained_backbone(params)
+        self.backbone_options = configure_attachment(params)
         self.root_dir = args.root_dir
         self.global_log_dir = os.path.join(args.root_dir, args.global_log_dir)
         self.config = args.config
@@ -93,6 +120,9 @@ class DownstreamTrainer():
             getattr(params, 'hilbert_angular_grid', DEFAULT_HILBERT_GRID)
         )
         validate_input_representation(params)
+        if (self.backbone_options["readout"] == "final_normalized"
+                and regression_encoding_config(params)["feature_kind"] != "accumulated_states"):
+            raise ValueError("final_normalized cannot be combined with residual_updates")
         if getattr(params, "adapter_sample_mode", "event_segment") != "event_segment":
             raise ValueError(
                 "track_legacy regression is disabled. Use the v6 event product with "
@@ -318,6 +348,11 @@ class DownstreamTrainer():
             if self.world_rank == 0:
                 print(f"✅ {backbone_version(self.params).capitalize()} Model Initialized")
                 
+        source = self.backbone_options["source"]
+        if source in RANDOM_SOURCES:
+            self.model, self.backbone_sha256, self.backbone_reference_sha256 = build_random_control(
+                self.params, self.backbone_options, self.model,
+            )
         self.model = self.model.to(self.device)
         print('Nparams: ', count_parameters(self.model))
 
@@ -372,13 +407,12 @@ class DownstreamTrainer():
         self.resumed = False
 
         ##### Pretraining checkpoint
-        if self.params.pretrained_ckpt is not None:
+        if source == "checkpoint":
             print("Loading checkpoint %s" % self.params.pretrained_ckpt)
             self.restore_checkpoint(self.params.pretrained_ckpt, load_optimizer_state=False)
             self.resumed = True
-        else:
-            print("No pretrained checkpoint provided; using randomly initialized backbone.")
-            self.resumed = False
+        if source != "adapter_only":
+            self.model.requires_grad_(False).eval()
 
         self.startEpoch = 0
         self.epoch = self.startEpoch
@@ -388,23 +422,12 @@ class DownstreamTrainer():
         #  training
         #self.train()
 
+    @with_regression_precision
     def inference(self, checkpoint_path, pretrain=True, logfile=None):
         """Initialize model and load weights for inference"""
+        self._validate_backbone_mode(pretrain)
         # 1. Initialize model architecture
-        self.down_model = MambaTrackRegressionHead(
-            **adapter_options(self.params), **adapter_dimensions(self.params),
-            input_dim=self.params.embed_dim,
-            num_output_dim=self.params.num_output_classes, d_state=64, d_conv=4, expand=2,
-            num_feature_layers=self.params.num_layers_backbone,
-            num_embedder_layers=getattr(self.params, "num_embedder_layers", 0),
-            pooling=getattr(self.params, "pooling", "mean"),
-            embed_method=self.params.embed_method, pe_method=self.params.pe_method,
-            dropout=regression_dropout(self.params),
-            target_mean=self.regression_target_stats["mean"],
-            target_std=self.regression_target_stats["std"],
-            input_representation=getattr(self.params, "input_representation", "center_only"),
-            pos_dim=getattr(self.params, "pos_dim", 3), aux_dim=getattr(self.params, "aux_dim", 4),
-        ).to(self.device)
+        self.down_model = build_regression_head(self)
 
     
         total_params = sum(p.numel() for p in self.down_model.parameters())
@@ -480,10 +503,7 @@ class DownstreamTrainer():
                 model_input = self._representation_input(grouped, inputdict)
                 if pretrain:
                     with torch.no_grad():
-                        _, pre_embed, _ = self.model(model_input, return_z = True)
-                    #feature = torch.stack(pre_embed).mean(0)
-                    feature = torch.stack(pre_embed)
-                    #print('feature: ', feature.size())
+                        feature = self._backbone_features(model_input)
                     pred_dict = self.down_model(model_input, feature, pretrain=pretrain, padding_mask=mask)
 
                 else:
@@ -539,6 +559,7 @@ class DownstreamTrainer():
         
 
 
+    @with_regression_precision
     def train(
         self,
         pretrain=True,
@@ -549,6 +570,7 @@ class DownstreamTrainer():
     ):
         ###%%%%%%%
         # Debugging
+        self._validate_backbone_mode(pretrain)
         validate_regression_training(self.params.params)
         self.use_pretrained_backbone = bool(pretrain)
         self.fwd_hooks = register_fine_grained_forward_hooks(self.model)
@@ -556,41 +578,17 @@ class DownstreamTrainer():
         ###%%%%%%%%
 
                 
-        #self.down_model = MambaHead(input_dim=self.params.embed_dim, num_layers=2, 
-        #                          d_state=self.params.d_state, d_conv=4, expand=2, num_feature_layers=self.params.num_layers_backbone, num_output_dim = self.params.max_gt_classes).to(self.device)
-        #self.down_model = MambaHead(input_dim=self.params.embed_dim, num_layers=1, num_output_dim = self.params.num_output_classes,
-        #                          d_state=64, d_conv=4, expand=2, num_feature_layers=self.params.num_layers_backbone,
-        #                          num_embedder_layers= self.params.num_embedder_layers, 
-        #                          ).to(self.device)
-
-        self.down_model = MambaTrackRegressionHead(
-            **adapter_options(self.params), **adapter_dimensions(self.params),
-            input_dim=self.params.embed_dim,
-            num_output_dim=self.params.num_output_classes,
-            d_state=64,
-            d_conv=4,
-            expand=2,
-            num_feature_layers=self.params.num_layers_backbone,
-            num_embedder_layers=getattr(self.params, "num_embedder_layers", 0),
-            pooling=getattr(self.params, "pooling", "mean"),
-            embed_method=self.params.embed_method,
-            pe_method=self.params.pe_method,
-            dropout=regression_dropout(self.params),
-            target_mean=self.regression_target_stats["mean"],
-            target_std=self.regression_target_stats["std"],
-            input_representation=getattr(self.params, "input_representation", "center_only"),
-            pos_dim=getattr(self.params, "pos_dim", 3),
-            aux_dim=getattr(self.params, "aux_dim", 4),
-        ).to(self.device)
-
-        #print number of parameters in the model
-        total_params = sum(p.numel() for p in self.down_model.parameters())
-        print(f"Total parameters in down_model: {total_params}")
-        
         self.adapter_ssm_initialization = getattr(
             self.params, "adapter_ssm_initialization", "constructor"
         )
-        initialize_regression_adapter(self.down_model, self.adapter_ssm_initialization)
+        initialization_seed = getattr(self.params, "adapter_initialization_seed", None)
+        with seeded_adapter_initialization(initialization_seed, self.device) as seed:
+            self.adapter_initialization_seed = seed
+            self.down_model = build_regression_head(self)
+            initialize_regression_adapter(self.down_model, self.adapter_ssm_initialization)
+
+        total_params = sum(p.numel() for p in self.down_model.parameters())
+        print(f"Total parameters in down_model: {total_params}")
 
         self.down_optimizer = optim.AdamW(optimizer_parameters(self.down_model),
                                          lr=self.params.max_lr, # Mamba: Linear-Time Sequence Modeling with Selective State Spaces
@@ -814,6 +812,16 @@ class DownstreamTrainer():
     def _representation_input(self, grouped, inputdict):
         return representation_input(grouped, inputdict, self.params)
 
+    def _validate_backbone_mode(self, pretrain):
+        if hasattr(self, "backbone_options") and bool(pretrain) != uses_frozen_backbone(
+            self.params, self.backbone_options,
+        ):
+            raise ValueError("Track-regression input mode must match the configured backbone source")
+
+    def _backbone_features(self, model_input):
+        return regression_backbone_features(
+            self.model, model_input, self.params, getattr(self, "backbone_options", None),
+        )
 
     def _train_one_batch(self, inputdict, pretrain=False):
         grouped = inputdict['points'].to(self.device)  # B X N X C
@@ -831,8 +839,7 @@ class DownstreamTrainer():
         model_input = self._representation_input(grouped, inputdict)
         if pretrain:
             with torch.no_grad():
-                _, pre_embed, _ = self.model(model_input, return_z=True)
-            feature = torch.stack(pre_embed)
+                feature = self._backbone_features(model_input)
             pred_dict = self.down_model(model_input, feature, pretrain=pretrain, padding_mask=mask)
         else:
             pred_dict = self.down_model(model_input, feature=None, padding_mask=mask)
@@ -1020,6 +1027,7 @@ class DownstreamTrainer():
         mean = torch.where(valid, xyz, 0.).sum(dim=1) / counts.clamp_min(1)
         return mean.masked_fill(counts == 0, float("nan"))
 
+    @with_regression_precision
     def validate_end_to_end_one_epoch(self, pretrain=False):
         backbone_training, head_training = self.model.training, self.down_model.training
         self.model.eval()
@@ -1043,8 +1051,8 @@ class DownstreamTrainer():
                     targets = self.build_regression_targets(reg, mask, segment)
                     model_input = self._representation_input(grouped, inputdict)
                     if pretrain:
-                        _, embeddings, _ = self.model(model_input, return_z=True)
-                        pred = self.down_model(model_input, torch.stack(embeddings), pretrain=True,
+                        features = self._backbone_features(model_input)
+                        pred = self.down_model(model_input, features, pretrain=True,
                                                padding_mask=mask)["pred_regression"]
                     else:
                         pred = self.down_model(model_input, feature=None, padding_mask=mask)["pred_regression"]
@@ -1082,10 +1090,13 @@ class DownstreamTrainer():
             'model_state_dict': head.state_dict(),
             'use_pretrained_backbone': self.use_pretrained_backbone,
             'pooling': head.pooling,
+            'backbone_encoding': regression_encoding_config(self.params),
+            **(attachment_metadata(self) if hasattr(self, "backbone_options") else {}),
             'adapter_dropout_config': regression_dropout_config(head),
             'backbone_architecture': architecture_metadata(self.model),
             'adapter_architecture': architecture_metadata(self.down_model),
             'adapter_ssm_initialization': getattr(self, 'adapter_ssm_initialization', 'constructor'),
+            'adapter_initialization_seed': getattr(self, 'adapter_initialization_seed', None),
             'optimizer_state_dict': self.down_optimizer.state_dict(),
             'scheduler_state_dict': self.down_scheduler.state_dict(),
             'best_loss': self.best_loss,
@@ -1112,7 +1123,7 @@ class DownstreamTrainer():
         self.params["trained_checkpoint_path"] = checkpoint_path
         return checkpoint_path
 
-    def load_checkpoint(self, checkpoint_path, inference=False, *, use_pretrained_backbone=None):
+    def load_checkpoint(self, checkpoint_path, inference=False, *, use_pretrained_backbone=None, checkpoint=None):
         """Load checkpoint with proper device mapping and DDP handling. 
            If inference=True, only loads the model weights."""
         
@@ -1127,7 +1138,8 @@ class DownstreamTrainer():
             raise FileNotFoundError(f"Adapter checkpoint does not exist: {checkpoint_path}")
 
         # 2. Load checkpoint
-        checkpoint = torch.load(checkpoint_path, map_location=device_str, weights_only=False)
+        if checkpoint is None:
+            checkpoint = torch.load(checkpoint_path, map_location=device_str, weights_only=False)
         validate_checkpoint_hilbert_grid(checkpoint, self.params)
         if "model_state_dict" not in checkpoint:
             raise KeyError(
@@ -1162,8 +1174,14 @@ class DownstreamTrainer():
             head = head.module
         state_dict = {k.removeprefix('module.'): v for k, v in checkpoint['model_state_dict'].items()}
         if use_pretrained_backbone is None:
-            use_pretrained_backbone = getattr(self.params, 'pretrained_ckpt', None) is not None
+            use_pretrained_backbone = uses_frozen_backbone(self.params, getattr(self, "backbone_options", None))
         validate_regression_checkpoint_inputs(checkpoint, state_dict, use_pretrained_backbone, head.pooling)
+        validate_regression_encoding(checkpoint, self.params)
+        validate_attachment_metadata(checkpoint, self)
+        if "backbone_options" in checkpoint and (
+            ("weighted_avg_weights" in state_dict) != (head.weighted_avg_weights is not None)
+        ):
+            raise ValueError("Adapter mixing weights do not match the saved backbone readout")
         if not inference and checkpoint.get("validation_loss_reduction") != VALIDATION_LOSS_REDUCTION:
             raise ValueError(
                 "Cannot resume with an incompatible validation loss reduction. "
@@ -1177,7 +1195,7 @@ class DownstreamTrainer():
         if "weighted_avg_weights" in state_dict:
             print("Trained weighted_avg_weights:", state_dict["weighted_avg_weights"])
         try:
-            head.load_state_dict(state_dict, strict=uses_mamba3(head))
+            head.load_state_dict(state_dict, strict="backbone_options" in checkpoint or uses_mamba3(head))
         except RuntimeError as exc:
             raise RuntimeError(
                 "Failed to load adapter checkpoint with the current regression-head "
@@ -1188,6 +1206,13 @@ class DownstreamTrainer():
             ) from exc
     
         self.adapter_ssm_initialization = checkpoint.get('adapter_ssm_initialization', 'legacy')
+        saved_params = checkpoint.get('params', {})
+        self.adapter_initialization_seed = checkpoint.get(
+            'adapter_initialization_seed',
+            saved_params.get(
+                'adapter_initialization_seed', saved_params.get('params', {}).get('adapter_initialization_seed')
+            ),
+        )
 
         # 5. If not inference mode, load optimizer/scheduler states
         if not inference:

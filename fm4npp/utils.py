@@ -831,6 +831,7 @@ def cartesian_to_polar_batched(arr):
     eta = torch.arctanh(z / np.sqrt(x**2 + y**2 + z**2))
     return torch.stack([eta, phi, r], axis=-1)
 
+
 def cvt_angular_limits(coord_system):
     """Training normalization for the first angular coordinate of a CVT token."""
     if coord_system == 'eta':
@@ -841,6 +842,7 @@ def cvt_angular_limits(coord_system):
 
 
 def cartesian_to_detector_batched(arr, coord_system):
+    """Convert xyz to [eta or theta, phi, transverse radius]."""
     if coord_system == 'eta':
         return cartesian_to_polar_batched(arr)
     if coord_system != 'theta':

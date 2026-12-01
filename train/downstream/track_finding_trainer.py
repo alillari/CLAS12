@@ -25,7 +25,7 @@ from cosine_annealing_warmup import CosineAnnealingWarmupRestarts # pip install 
 sys.path.append('../..')
 
 from fm4npp.utils import *
-from fm4npp.pretrained import configure_pretrained_backbone, load_pretrained_checkpoint
+from fm4npp.pretrained import load_pretrained_checkpoint
 from train.downstream.input_representation import (
     AUX_REPRESENTATION, input_config, representation_input,
     validate_input_representation, validate_checkpoint_inputs,
@@ -57,6 +57,10 @@ from track_finding_metrics import (
     event_track_metrics,
     summarize_event_metrics,
 )
+from train.downstream.backbone_attachment import (
+    RANDOM_SOURCES, build_random_control, configure_attachment, read_backbone_features,
+)
+from train.downstream.finding_backbone import finding_head_state
 from train.downstream.track_finding_contract import decoder_settings, validate_checkpoint_forward, validate_track_finding_modes
 from train.downstream.track_finding_history import ValidationHistory
 from fm4npp.datasets.track_eligibility import configure_primary_track_cut
@@ -76,7 +80,7 @@ class DownstreamTrainer():
         require_single_process("Track finding")
         validate_track_finding_modes(vars(params), source="track-finding model")
         self.params = params
-        configure_pretrained_backbone(params)
+        self.backbone_options = configure_attachment(params)
         validate_input_representation(params)
         if getattr(params, "input_representation", "center_only") == AUX_REPRESENTATION:
             params["return_dict"] = True
@@ -99,6 +103,7 @@ class DownstreamTrainer():
             getattr(params, 'hilbert_angular_grid', DEFAULT_HILBERT_GRID)
         )
         self.backbone_sha256 = None
+        self.backbone_reference_sha256 = None
         self.use_amp = bool(getattr(self.params, 'use_amp', True))
         print("running on rank {} with world size {}".format(self.world_rank, self.world_size))
 
@@ -246,9 +251,15 @@ class DownstreamTrainer():
             if self.world_rank == 0:
                 print(f"✅ {backbone_version(self.params).capitalize()} Model Initialized")
 
+        source = self.backbone_options["source"]
+        if source in RANDOM_SOURCES:
+            self.model, self.backbone_sha256, self.backbone_reference_sha256 = build_random_control(
+                self.params, self.backbone_options, self.model,
+            )
+
         self.model = self.model.to(self.device)
         if self.world_rank == 0:
-            print('Nparams: ', count_parameters(self.model))
+            print('Backbone parameters: ', sum(p.numel() for p in self.model.parameters()))
 
         # distributed wrapper for data parallel
         if dist.is_initialized():
@@ -305,13 +316,12 @@ class DownstreamTrainer():
         self.resumed = False
 
         ##### Pretraining checkpoint
-        if self.params.pretrained_ckpt is not None:
+        if source == "checkpoint":
             print("Loading checkpoint %s" % self.params.pretrained_ckpt)
             self.restore_checkpoint(self.params.pretrained_ckpt, load_optimizer_state=False)
             self.resumed = True
-        else:
-            print("No pretrained checkpoint provided; using randomly initialized backbone.")
-            self.resumed = False
+        if source != "adapter_only":
+            self.model.requires_grad_(False).eval()
 
         self.startEpoch = 0
         self.epoch = self.startEpoch
@@ -393,46 +403,8 @@ class DownstreamTrainer():
 
     def inference(self, checkpoint_path, pretrain=True, logfile=None, save_csv=False, csv_output_path=None):
         """Initialize model and load weights for inference"""
-        # 1. Initialize model architecture
-        #self.down_model = MambaAttentionHead(
-        #    input_dim=self.params.embed_dim,
-        #    num_layers=3,
-        #    d_state=64,
-        #    d_conv=4,
-        #    expand=2,
-        #    num_feature_layers=self.params.num_layers_backbone,
-        #    num_prototypes=self.params.max_gt_classes
-        #).to(self.device)
+        self.down_model = self.build_head()
 
-        # The frozen backbone can have any representation width, but the
-        # trainable tracking decoder must remain a shared-capacity adapter.
-        # Project backbone features into this fixed latent space, matching the
-        # original FM4NPP tracking-head design, rather than widening every
-        # decoder matrix with the backbone.
-        adapter_embed_dim = int(getattr(self.params, "adapter_embed_dim", 256))
-        self.down_model = MambaAttentionHead(
-            **adapter_options(self.params),
-            input_dim=self.params.embed_dim,
-            embed_dim=adapter_embed_dim,
-            num_layers=int(getattr(self.params, "num_adapter_layers", 0)),
-            num_embedder_layers=int(getattr(self.params, "num_embedder_layers", 0)),
-            d_state=int(getattr(self.params, "adapter_d_state", getattr(self.params, "d_state", 64))),
-            d_conv=int(getattr(self.params, "adapter_d_conv", getattr(self.params, "d_conv", 4))),
-            expand=int(getattr(self.params, "adapter_expand", getattr(self.params, "expand", 2))),
-            num_feature_layers=self.params.num_layers_backbone,
-            num_output_dim=adapter_embed_dim,
-            num_prototypes=int(getattr(self.params, "num_prototypes", self.params.max_gt_classes)),
-            num_heads=int(getattr(self.params, "num_heads_decoder", 4)),
-            ffn_dim=int(getattr(self.params, "ffn_dim", 512)),
-            num_self_attn_layers=int(getattr(self.params, "num_self_attn_layers", 2)),
-            softmax_mask=bool(getattr(self.params, "softmax_mask", False)),
-            do_masked_attn=bool(getattr(self.params, "do_masked_attn", True)),
-            embed_method=getattr(self.params, "embed_method", "add"),
-            pe_method=getattr(self.params, "pe_method", "nerf"),
-            pos_dim=int(getattr(self.params, "pos_dim", 3)), aux_dim=int(getattr(self.params, "aux_dim", 4)),
-            dropout=getattr(self.params, "downstream_dropout", 0.0),
-        ).to(self.device)
-    
         total_params = sum(p.numel() for p in self.down_model.parameters())
         print(f"Total parameters in down_model: {total_params}")
         self.down_optimizer = optim.AdamW(optimizer_parameters(self.down_model),
@@ -481,6 +453,7 @@ class DownstreamTrainer():
         
         # Lists for CSV data collection
         csv_data = []
+        coord_system = getattr(self.params, 'coord_system', 'eta')
         amp_enabled = torch.cuda.is_available() and self.use_amp
         
         with torch.no_grad():  # Disable gradient calculation
@@ -502,18 +475,7 @@ class DownstreamTrainer():
                 targets, _ = self._build_track_targets(labels, mask)
 
                 with autocast('cuda', dtype=torch.bfloat16) if amp_enabled else nullcontext():
-                    if pretrain:
-                        #print(grouped.size())
-                        _, pre_embed, _ = self.model(model_input, return_z=True)
-                        #feature = torch.stack(pre_embed).mean(0)
-                        feature = torch.stack(pre_embed)
-                        pred_dict = self.down_model(model_input, feature, pretrain=pretrain, padding_mask=mask)
-                        #pred_logit = self.down_model(model_input, feature, pretrain=pretrain) #B X N X C_classes
-                    else:
-                        pred_dict = self.down_model(model_input, feature=None, padding_mask=mask)
-                        #pred_logit = self.down_model(model_input, feature=None) #B X N X C_classes
-                    #softmax it to the prob
-                    #pred_probs = F.softmax(pred_logit, dim=-1) # B X N X C_classes
+                    pred_dict = self.predict_batch(model_input, mask, pretrain=pretrain)
                     pred_probs = pred_dict['mask_probs'] # (B, N, N_pred)
                     class_probs = pred_dict['class_probs'] # (B, N_pred, 2)
 
@@ -562,7 +524,7 @@ class DownstreamTrainer():
                             }
                             if point_coords.numel() == 3:
                                 row.update({
-                                    'eta': point_coords[0].item(),
+                                    coord_system: point_coords[0].item(),
                                     'phi': point_coords[1].item(),
                                     'r': point_coords[2].item(),
                                 })
@@ -658,7 +620,7 @@ class DownstreamTrainer():
     ):
         self.use_pretrained_backbone = bool(pretrain)
         if pretrain and not self.backbone_sha256:
-            raise ValueError("Frozen track finding requires a loaded pretrained backbone checkpoint")
+            raise ValueError("Frozen track finding requires an initialized backbone")
         ###%%%%%%%
         # Debugging
         self.fwd_hooks = register_fine_grained_forward_hooks(self.model)
@@ -696,32 +658,7 @@ class DownstreamTrainer():
             print(f"✅ Mamba v2 Model Initialized (Safe Scaling for {num_layers} Layers")
                 
     
-        # Keep the training head in the same fixed latent space as inference.
-        # Only input_proj depends on the frozen backbone's feature width.
-        adapter_embed_dim = int(getattr(self.params, "adapter_embed_dim", 256))
-        self.down_model = MambaAttentionHead(
-            **adapter_options(self.params),
-            input_dim=self.params.embed_dim,
-            embed_dim=adapter_embed_dim,
-            num_layers=int(getattr(self.params, "num_adapter_layers", 0)),
-            num_embedder_layers=int(getattr(self.params, "num_embedder_layers", 0)),
-            d_state=int(getattr(self.params, "adapter_d_state", getattr(self.params, "d_state", 64))),
-            d_conv=int(getattr(self.params, "adapter_d_conv", getattr(self.params, "d_conv", 4))),
-            expand=int(getattr(self.params, "adapter_expand", getattr(self.params, "expand", 2))),
-            num_feature_layers=self.params.num_layers_backbone,
-            num_output_dim=adapter_embed_dim,
-            num_prototypes=int(getattr(self.params, "num_prototypes", self.params.max_gt_classes)),
-            num_heads=int(getattr(self.params, "num_heads_decoder", 4)),
-            ffn_dim=int(getattr(self.params, "ffn_dim", 512)),
-            num_self_attn_layers=int(getattr(self.params, "num_self_attn_layers", 2)),
-            softmax_mask=bool(getattr(self.params, "softmax_mask", False)),
-            do_masked_attn=bool(getattr(self.params, "do_masked_attn", True)),
-            embed_method=getattr(self.params, "embed_method", "add"),
-            pe_method=getattr(self.params, "pe_method", "nerf"),
-            pos_dim=int(getattr(self.params, "pos_dim", 3)), aux_dim=int(getattr(self.params, "aux_dim", 4)),
-            dropout=getattr(self.params, "downstream_dropout", 0.0),
-        ).to(self.device)
-        
+        self.down_model = self.build_head()
         initialize_mamba2(self.down_model, 3, num_residuals=1)
 
         total_params = sum(p.numel() for p in self.down_model.parameters())
@@ -969,6 +906,15 @@ class DownstreamTrainer():
             checkpoint_writer=save_snapshot if bool(getattr(self.params, "save_validation_checkpoints", True)) else None,
         )
 
+    def build_head(self):
+        return build_finding_head(self.params, self.device, readout=self.backbone_options["readout"])
+
+    def predict_batch(self, model_input, mask, *, pretrain):
+        features = None
+        if pretrain:
+            features = read_backbone_features(self.model, model_input, getattr(self, "backbone_options", None))
+        return self.down_model(model_input, feature=features, pretrain=pretrain, padding_mask=mask)
+
     def _compute_batch_loss(self, batch, pretrain=False):
         grouped, label, _knearest, _reg = self._unpack_batch(batch)
         b, c = grouped.size(0), grouped.size(-1)
@@ -978,13 +924,7 @@ class DownstreamTrainer():
         model_input = self._representation_input(grouped, batch)
         targets, _ = self._build_track_targets(labels, mask)
 
-        if pretrain:
-            with torch.no_grad():
-                _, pre_embed, _ = self.model(model_input, return_z=True)
-            feature = torch.stack(pre_embed)
-            pred_dict = self.down_model(model_input, feature, pretrain=pretrain, padding_mask=mask)
-        else:
-            pred_dict = self.down_model(model_input, feature=None, padding_mask=mask)
+        pred_dict = self.predict_batch(model_input, mask, pretrain=pretrain)
 
         outputs = {
             "pred_probs": pred_dict["class_probs"],
@@ -1233,19 +1173,7 @@ class DownstreamTrainer():
             self.down_optimizer.zero_grad()
 
             with autocast('cuda', dtype=torch.bfloat16) if amp_enabled else nullcontext():
-                if pretrain:
-                    with torch.no_grad():
-                        _, pre_embed, _ = self.model(model_input, return_z=True)
-                    #feature = torch.stack(pre_embed).mean(0)
-                    feature = torch.stack(pre_embed)
-                    #print('feature: ', feature.size())
-                    pred_dict = self.down_model(model_input, feature, pretrain=pretrain, padding_mask=mask)
-
-                else:
-                    pred_dict = self.down_model(model_input, feature=None, padding_mask=mask)
-                    #pred_logit = self.down_model(model_input, feature=None) #B X N X C_classes
-                #softmax it to the prob
-                #pred_probs = F.softmax(pred_logit, dim=-1) # B X N X C_classes
+                pred_dict = self.predict_batch(model_input, mask, pretrain=pretrain)
                 pred_probs = pred_dict['mask_probs'] # (B, N, N_pred)
                 class_probs = pred_dict['class_probs'] # (B, N_pred, 2)
 
@@ -1341,11 +1269,7 @@ class DownstreamTrainer():
             labels = labels.to(self.device)
             targets, _ = self._build_track_targets(labels, mask)
             with autocast("cuda", dtype=torch.bfloat16) if torch.cuda.is_available() and self.use_amp else nullcontext():
-                features = None
-                if pretrain:
-                    _, embeddings, _ = self.model(model_input, return_z=True)
-                    features = torch.stack(embeddings)
-                pred = self.down_model(model_input, feature=features, pretrain=pretrain, padding_mask=mask)
+                pred = self.predict_batch(model_input, mask, pretrain=pretrain)
             outputs = {"pred_probs": pred["class_probs"], "pred_masks": pred["mask_probs"].permute(0, 2, 1)}
             losses = compute_point_loss(outputs, targets, mask, self.matcher, no_object_class=0)
             for key in weights:
@@ -1415,6 +1339,10 @@ class DownstreamTrainer():
             'hilbert_angular_grid': getattr(self.params, 'hilbert_angular_grid', DEFAULT_HILBERT_GRID),
             'params': vars(self.params)  # Save all hyperparameters
         }
+        if hasattr(self, "backbone_options"):
+            checkpoint["forward_config"]["backbone_options"] = self.backbone_options
+            if self.backbone_reference_sha256 is not None:
+                checkpoint["forward_config"]["backbone_reference_sha256"] = self.backbone_reference_sha256
         checkpoint['inference_only'] = inference_only
         checkpoint['validation_metrics'] = getattr(self, '_last_validation_metrics', {})
         if not inference_only:
@@ -1442,7 +1370,7 @@ class DownstreamTrainer():
         msg = f"Saved {'best ' if is_best else ''}checkpoint at epoch {epoch} with loss {loss:.4f}"
         #print(msg) if self.log_to_screen else None
 
-    def load_checkpoint(self, checkpoint_path, inference=False, *, use_pretrained_backbone=None):
+    def load_checkpoint(self, checkpoint_path, inference=False, *, use_pretrained_backbone=None, checkpoint=None):
         """Load checkpoint with proper device mapping and DDP handling.
            If inference=True, only loads the model weights."""
 
@@ -1453,7 +1381,8 @@ class DownstreamTrainer():
             device_str = str(self.device)
 
         # 2. Load checkpoint
-        checkpoint = torch.load(checkpoint_path, map_location=device_str, weights_only=False)
+        if checkpoint is None:
+            checkpoint = torch.load(checkpoint_path, map_location=device_str, weights_only=False)
         validate_track_finding_modes(checkpoint, source=f"checkpoint {checkpoint_path}")
         validate_checkpoint_hilbert_grid(checkpoint, self.params)
         validate_checkpoint_inputs(checkpoint, self.params)
@@ -1461,14 +1390,21 @@ class DownstreamTrainer():
             raise ValueError("Validation snapshots are for inference/selection; resume training from a full checkpoint.")
 
         if use_pretrained_backbone is None:
-            use_pretrained_backbone = getattr(self.params, "pretrained_ckpt", None) is not None
+            options = getattr(self, "backbone_options", None)
+            use_pretrained_backbone = (
+                options["source"] != "adapter_only" if options is not None
+                else getattr(self.params, "pretrained_ckpt", None) is not None
+            )
         decoder = decoder_settings(vars(self.params), self.down_model)
-        validate_checkpoint_forward(checkpoint, decoder, use_pretrained_backbone, self.backbone_sha256)
+        validate_checkpoint_forward(
+            checkpoint, decoder, use_pretrained_backbone, self.backbone_sha256,
+            backbone_options=getattr(self, "backbone_options", None),
+            reference_sha256=getattr(self, "backbone_reference_sha256", None),
+        )
         validate_checkpoint_architecture(
             checkpoint, self.down_model, 'adapter', backbone=self.model if use_pretrained_backbone else None,
         )
-        state = {k.removeprefix('module.'): v for k, v in checkpoint['model_state_dict'].items()}
-        self.down_model.load_state_dict(state, strict=True)
+        self.down_model.load_state_dict(finding_head_state(checkpoint, inference=inference), strict=True)
 
         # 5. If not inference mode, load optimizer/scheduler states
         if not inference:

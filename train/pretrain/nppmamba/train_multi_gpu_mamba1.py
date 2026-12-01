@@ -23,6 +23,7 @@ from fm4npp.pretrained import export_backbone_config
 from fm4npp.hilbert import (
     DEFAULT_HILBERT_GRID, validate_hilbert_grid, validate_checkpoint_hilbert_grid,
 )
+from fm4npp.models.frozen_backbone import initialize_legacy_mamba1
 from fm4npp.models.mamba_config import (
     backbone_version, build_backbone, architecture_metadata,
     optimizer_parameters, validate_checkpoint_architecture,
@@ -34,15 +35,6 @@ from fm4npp.utils import YParams, pickle_load
 from cosine_annealing_warmup import CosineAnnealingWarmupRestarts
 
 VALIDATION_METRIC = "mse_per_valid_coordinate_v1"
-
-# [W&B] Optional experiment tracking. Enabled per-config via `use_wandb: true`.
-# Runs in OFFLINE mode (no account needed): logs are written to ./wandb/ locally
-# and can be synced/inspected later with `wandb sync` or viewed with `wandb offline`.
-try:
-    import wandb
-    _WANDB_AVAILABLE = True
-except ImportError:
-    _WANDB_AVAILABLE = False
 
 
 def count_parameters(model):
@@ -142,12 +134,7 @@ class Trainer():
 
         # Standard initialization
         if version == 'mamba1':
-            with torch.no_grad():
-                for name, param in self.model.named_parameters():
-                    if "norm.weight" in name:
-                        init.ones_(param)
-                    elif "bias" in name:
-                        init.zeros_(param)
+            initialize_legacy_mamba1(self.model)
 
         if self.world_rank == 0:
             print(f"✅ {version} Model Initialized")
@@ -231,23 +218,6 @@ class Trainer():
         # already-scaled checkpoint rates; do not scale again after restoring.
         self._scale_mup_matrix_lr()
 
-        # [W&B] Optional offline experiment tracking (no account needed).
-        # Enable per-config with `use_wandb: true`. Logs hyperparameters,
-        # train loss/lr, and val loss. Written locally to <root_dir>/wandb/.
-        self.use_wandb = getattr(params, 'use_wandb', False) and _WANDB_AVAILABLE and self.world_rank == 0
-        if self.use_wandb:
-            os.environ['WANDB_MODE'] = 'offline'
-            wandb.init(
-                project='clas12-fm4npp',
-                name=f"{getattr(params, 'save_version', 'run')}_{args.run_num}",
-                config={k: v for k, v in vars(params).items()
-                        if isinstance(v, (int, float, str, bool))},
-                dir=os.path.join(args.root_dir, 'wandb'),
-            )
-            print("[W&B] offline logging enabled")
-        elif getattr(params, 'use_wandb', False) and not _WANDB_AVAILABLE:
-            print("[W&B] use_wandb requested but wandb not installed -- skipping.")
-
         # Load checkpoint if exists (previously dead code -- never ran)
         self.restore_checkpoint()
 
@@ -270,8 +240,7 @@ class Trainer():
                 group['lr'] /= self.mup_matrix_ratio
 
     def _objective_config(self):
-        return dict(coord_system=getattr(self.params, 'coord_system', 'eta'),
-                    knn_rule=getattr(self.params, 'knn_rule', 'distance'),
+        return dict(knn_rule=getattr(self.params, 'knn_rule', 'distance'),
                     use_sincos_target=getattr(self.params, 'use_sincos_target', False))
 
     def restore_checkpoint(self):
@@ -281,8 +250,13 @@ class Trainer():
                 print(f"Loading checkpoint from {self.checkpoint_path}")
 
             checkpoint = torch.load(self.checkpoint_path, map_location=self.device, weights_only=False)
-            legacy = dict(coord_system='eta', knn_rule='distance', use_sincos_target=False)
-            saved = checkpoint.get('pretraining_objective', legacy)
+            saved_coord = (checkpoint.get('backbone_config') or {}).get('coord_system', 'eta')
+            coord_system = getattr(self.params, 'coord_system', 'eta')
+            if saved_coord != coord_system:
+                raise ValueError(f"Checkpoint coordinate system is {saved_coord!r}, requested {coord_system!r}")
+            legacy = dict(knn_rule='distance', use_sincos_target=False)
+            saved = dict(checkpoint.get('pretraining_objective', legacy))
+            saved.pop('coord_system', None)  # Coordinates are validated from backbone_config.
             if saved != self._objective_config():
                 raise ValueError(f"Pretraining objective mismatch: checkpoint {saved}, requested {self._objective_config()}")
             validate_checkpoint_hilbert_grid(checkpoint, self.params)
@@ -406,8 +380,6 @@ class Trainer():
                 if self.iters % 100 == 0:
                     print(f'Iter {self.iters}: loss={value:.4f}')
                 self.log_globalfile('train', self.iters, value, lr)
-                if self.use_wandb:
-                    wandb.log({'train/loss': value, 'train/lr': lr}, step=self.iters)
 
             finished = self.iters >= self.params.total_steps
             if finished or self.iters % self.params.n_eval_steps == 0:
@@ -466,8 +438,6 @@ class Trainer():
         if self.world_rank == 0:
             self.log_infile(tolog)
             self.log_globalfile('val', self.iters, float(self.logs['val_loss']), self.scheduler.get_lr()[0])
-            if self.use_wandb:
-                wandb.log({'val/loss': float(self.logs['val_loss'])}, step=self.iters)
 
         self.model.train()
         return 0
@@ -504,9 +474,6 @@ class Trainer():
             print("\n" + "="*80)
             print("TRAINING COMPLETE")
             print("="*80)
-
-        if self.use_wandb:
-            wandb.finish()
 
 
 def main():

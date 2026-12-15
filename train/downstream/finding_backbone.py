@@ -44,11 +44,8 @@ def configure_finding_attachment_for_evaluation(params, checkpoint_data, **kwarg
     options = checkpoint_backbone_options(checkpoint_data)
     if options is not None:
         forward["backbone_options"] = options
-    elif "use_pretrained_backbone" not in forward:
-        attributes = checkpoint_data.get("params", {})
-        old = {**attributes.get("params", {}), **attributes}
-        if "pretrained_ckpt" in old:
-            forward["use_pretrained_backbone"] = old["pretrained_ckpt"] is not None
+    else:
+        forward["params"] = checkpoint_data.get("params", {})
     return configure_attachment_for_evaluation(params, forward, **kwargs)
 
 

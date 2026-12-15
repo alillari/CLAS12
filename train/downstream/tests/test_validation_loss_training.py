@@ -371,6 +371,25 @@ class ValidationLossTrainingTest(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'pooling weights'):
                 trainer.load_checkpoint(path, inference=True, use_pretrained_backbone=False)
 
+    def test_legacy_checkpoint_checks_the_loaded_backbone_against_training(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            trainer = self.trainer(tmp)
+            trainer.use_pretrained_backbone = True
+            trainer.down_model = self.regression_head('mean')
+            path = trainer._save_checkpoint('adapter.pth', 0, 0.)
+            checkpoint = torch.load(path, weights_only=False)
+            self.assertNotIn('backbone_options', checkpoint)
+            checkpoint['params'] = {
+                'params': {'pretrained_backbone': {'sha256': 'stale'}},
+                'pretrained_backbone': {'checkpoint': '/old/model.pt', 'sha256': 'original'},
+            }
+            torch.save(checkpoint, path)
+            trainer.backbone_sha256 = 'original'
+            trainer.load_checkpoint(path, inference=True, use_pretrained_backbone=True)
+            trainer.backbone_sha256 = 'different'
+            with self.assertRaisesRegex(ValueError, 'SHA-256'):
+                trainer.load_checkpoint(path, inference=True, use_pretrained_backbone=True)
+
     def test_multirank_launch_fails_before_training_side_effects(self):
         from train.downstream.track_regression_experiment import train_experiment
 

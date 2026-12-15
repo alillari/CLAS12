@@ -103,6 +103,59 @@ class AttachmentTests(unittest.TestCase):
                     else:
                         export.assert_called_once()
 
+    def test_legacy_pid_resolved_adapter_only_mode_overrides_yaml_reference(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            reference = root / "pretrain.tar"
+            params = self.params(root, task="pid", pretrained_ckpt=str(reference))
+            torch.save({"model_state": build_backbone(params).state_dict()}, reference)
+            # A resolved --no-pretrain setting must win over a stale YAML copy.
+            checkpoint = root / "head.pt"
+            torch.save({"params": {"params": params.params, "pretrained_ckpt": None}}, checkpoint)
+            argv = ["--yaml_config", str(root / "model.yaml"), "--config", "fixture",
+                    "--root_dir", directory, "--checkpoint", str(checkpoint)]
+            with patch.object(eval_point_classification, "DownstreamTrainer") as trainer:
+                eval_point_classification.main(argv)
+                replay = trainer.call_args.args[0]
+                self.assertIsNone(replay.pretrained_ckpt)
+                self.assertIsNone(replay.pretrained_backbone)
+                self.assertFalse(trainer.return_value.inference.call_args.kwargs["pretrain"])
+                with self.assertRaisesRegex(ValueError, "AdapterOnly"):
+                    eval_point_classification.main([*argv, "--pretrained_ckpt", str(reference)])
+                trainer.assert_called_once()
+
+    def test_legacy_pid_rejects_wrong_mode_on_direct_load(self):
+        saved = {"params": {"pretrained_ckpt": None}}
+        trainer = SimpleNamespace(backbone_options={"source": "checkpoint", "readout": "layer_mixture"})
+        with self.assertRaisesRegex(ValueError, "input mode mismatch"):
+            validate_attachment_metadata(saved, trainer)
+
+    def test_legacy_frozen_replay_requires_a_reference_and_checks_saved_digest(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            original, relocated, other = (root / name for name in ("original", "relocated", "other"))
+            params = self.params(root, task="mom")
+            model = build_backbone(params)
+            torch.save({"model_state": model.state_dict()}, original)
+            configure_attachment(params, checkpoint=str(original))
+            saved = {"params": {"params": params.params}}
+            original.rename(relocated)
+            with torch.no_grad():
+                next(model.parameters()).add_(1.)
+            torch.save({"model_state": model.state_dict()}, other)
+
+            with self.assertRaisesRegex(ValueError, "Pretrained mode requires"):
+                configure_attachment_for_evaluation(self.params(root), saved)
+            with self.assertRaisesRegex(ValueError, "mode disagrees"):
+                configure_attachment_for_evaluation(self.params(root), saved, enabled=False)
+            replay = self.params(root, pretrained_ckpt=str(other))
+            with self.assertRaisesRegex(ValueError, "SHA-256"):
+                configure_attachment_for_evaluation(replay, saved)
+            options = configure_attachment_for_evaluation(replay, saved, checkpoint=str(relocated))
+            self.assertEqual(options["source"], "checkpoint")
+            self.assertEqual(replay.pretrained_ckpt, str(relocated))
+            self.assertEqual(replay.pretrained_backbone["sha256"], params.pretrained_backbone["sha256"])
+
     def test_regression_evaluator_restores_reference_free_random_source(self):
         with TemporaryDirectory() as directory:
             root = Path(directory)

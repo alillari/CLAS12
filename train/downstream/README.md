@@ -40,6 +40,11 @@ Its residual-update feature mode uses layer mixing.
 For momentum, `eval_momentum_regression.py` also delegates to `eval_track_regression.py`.
 When replaying a new checkpoint, omit the legacy `use_pretrained_backbone` field
 from the analysis YAML to let the checkpoint select the mode.
+For older checkpoints, evaluation uses the saved mode or the training run's
+resolved `pretrained_ckpt` setting. A YAML path cannot turn an AdapterOnly fit
+into a frozen fit. A relocated file must match the training SHA-256 when recorded.
+For legacy PID and regression checkpoints without a digest, verify the file
+against the original run before using the results.
 
 The [complete worked example](../WORKED_EXAMPLE.md) uses one backbone for separate supervised
 finder and momentum fits. Momentum regression receives supplied track membership.

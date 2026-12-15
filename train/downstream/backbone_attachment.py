@@ -112,16 +112,64 @@ def apply_backbone_options(params, options):
             setattr(params, key, options[name])
 
 
+def _legacy_backbone_metadata(checkpoint):
+    """Read training mode and file identity without reusing a machine-local path."""
+    # Historical trainers saved vars(YParams). Resolved attributes take
+    # precedence over the nested YAML copy, including an explicit None.
+    attrs = checkpoint.get("params") or {}
+    saved = {**attrs.get("params", {}), **attrs}
+    mode = checkpoint.get("use_pretrained_backbone")
+    if "use_pretrained_backbone" in checkpoint:
+        if not isinstance(mode, bool):
+            raise ValueError("Checkpoint use_pretrained_backbone must be a boolean")
+    elif "pretrained_ckpt" in saved:
+        mode = saved["pretrained_ckpt"] is not None
+    if mode is False:
+        return False, None
+
+    digest = checkpoint.get("backbone_sha256")
+    selection = saved.get("pretrained_backbone")
+    if isinstance(selection, Mapping) and selection.get("sha256") is not None:
+        if digest is not None and digest != selection["sha256"]:
+            raise ValueError("Conflicting backbone SHA-256 values in the adapter checkpoint")
+        digest = selection["sha256"]
+    if digest is not None:
+        mode = True
+    return mode, digest
+
+
+def _validate_legacy_attachment(options, mode, expected, actual):
+    if options:
+        if options["source"] in RANDOM_SOURCES or options["readout"] != "layer_mixture":
+            raise ValueError("Legacy adapter checkpoint requires its original source and layer mixture")
+        if mode is not None and mode != (options["source"] == "checkpoint"):
+            raise ValueError("Legacy adapter checkpoint input mode mismatch")
+    if expected is not None and expected != actual:
+        raise ValueError("Backbone SHA-256 differs from the legacy adapter checkpoint")
+
+
 def configure_attachment_for_evaluation(params, checkpoint_data, *, enabled=None, **kwargs):
+    if enabled is not None and not isinstance(enabled, bool):
+        raise ValueError("use_pretrained_backbone must be a boolean")
     options = saved_backbone_options(checkpoint_data)
     apply_backbone_options(params, options)
-    if options is not None:
+    if options is None:
+        use_backbone, expected_digest = _legacy_backbone_metadata(checkpoint_data)
+        if use_backbone is False and (kwargs.get("checkpoint") or kwargs.get("backbone")):
+            raise ValueError("AdapterOnly cannot use an explicit backbone checkpoint")
+    else:
         use_backbone = options["source"] != "adapter_only"
+    if use_backbone is not None:
         if enabled is not None and enabled != use_backbone:
-            raise ValueError("Requested backbone mode differs from the adapter checkpoint")
+            raise ValueError("Requested backbone mode disagrees with the adapter checkpoint")
         # A random source needs no reference artifact.
-        enabled = None if options["source"] == "random" else use_backbone
-    return configure_attachment(params, enabled=enabled, **kwargs)
+        enabled = None if options and options["source"] == "random" else use_backbone
+    resolved = configure_attachment(params, enabled=enabled, **kwargs)
+    if options is None:
+        selection = params.pretrained_backbone
+        _validate_legacy_attachment(resolved, use_backbone, expected_digest,
+                                    selection["sha256"] if selection else None)
+    return resolved
 
 
 def attachment_metadata(trainer):
@@ -135,9 +183,10 @@ def attachment_metadata(trainer):
 def validate_attachment_metadata(checkpoint, trainer):
     saved = saved_backbone_options(checkpoint)
     if saved is None:
-        options = getattr(trainer, "backbone_options", None)
-        if options and (options["source"] in RANDOM_SOURCES or options["readout"] != "layer_mixture"):
-            raise ValueError("Legacy adapter checkpoint requires its original source and layer mixture")
+        # Check the actual loaded weights too, including direct trainer loads.
+        mode, digest = _legacy_backbone_metadata(checkpoint)
+        _validate_legacy_attachment(getattr(trainer, "backbone_options", None), mode, digest,
+                                    getattr(trainer, "backbone_sha256", None))
         return
     current = attachment_metadata(trainer)
     if saved != current["backbone_options"]:

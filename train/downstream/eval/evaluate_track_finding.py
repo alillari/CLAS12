@@ -37,8 +37,8 @@ from track_finding_metrics import (  # noqa: E402
     summarize_event_metrics,
     track_momentum_by_label,
 )
-from train.downstream.backbone_attachment import configure_attachment
-from train.downstream.finding_backbone import apply_checkpoint_backbone_options
+from train.downstream.backbone_attachment import uses_frozen_backbone
+from train.downstream.finding_backbone import configure_finding_attachment_for_evaluation
 from train.downstream.track_finding_contract import (
     finding_evaluation_metadata, finding_eligibility_columns, validate_track_finding_modes,
 )
@@ -132,6 +132,7 @@ def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--analysis-config", required=True, help="Track-finding analysis YAML.")
     parser.add_argument("--checkpoint", help="Override adapter checkpoint path.")
+    parser.add_argument("--pretrained-checkpoint", help="Override the frozen backbone reference path.")
     parser.add_argument("--output-dir", help="Override output directory.")
     parser.add_argument("--max-samples", type=int, help="Override maximum evaluated events.")
     parser.add_argument("--save-per-point-predictions", action="store_true")
@@ -183,24 +184,12 @@ def configure_evaluation_backbone(params, analysis, checkpoint):
     requested = analysis.get("use_pretrained_backbone")
     if "use_pretrained_backbone" in analysis and not isinstance(requested, bool):
         raise ValueError("use_pretrained_backbone must be a boolean")
-    saved = apply_checkpoint_backbone_options(params, checkpoint)
-    if saved is None:
-        use_backbone = bool(requested)
-        enabled = use_backbone
-    else:
-        source = saved["source"]
-        use_backbone = source != "adapter_only"
-        if requested is not None and requested != use_backbone:
-            raise ValueError("use_pretrained_backbone disagrees with the checkpoint's backbone source")
-        # A pure random control may use the YAML directly or resolve a reference
-        # for its architecture and serialization without loading its weights.
-        enabled = None if source == "random" else use_backbone
-    configure_attachment(
-        params, enabled=enabled, checkpoint=analysis.get("pretrained_checkpoint"),
+    options = configure_finding_attachment_for_evaluation(
+        params, checkpoint, enabled=requested, checkpoint=analysis.get("pretrained_checkpoint"),
         backbone=analysis.get("pretrained_backbone"), catalog=analysis.get("backbone_catalog"),
         root=analysis.get("backbone_root"),
     )
-    return use_backbone
+    return uses_frozen_backbone(params, options)
 
 
 def bin_track_rows(
@@ -581,6 +570,9 @@ def main() -> None:
     analysis = read_analysis(analysis_path)
     if args.checkpoint:
         analysis["checkpoint"] = args.checkpoint
+    if args.pretrained_checkpoint:
+        analysis["pretrained_checkpoint"] = args.pretrained_checkpoint
+        analysis.pop("pretrained_backbone", None)
     if args.output_dir:
         analysis["output_dir"] = args.output_dir
     if args.max_samples is not None:

@@ -57,6 +57,14 @@ def restore_evaluation_config(params, checkpoint, validation_size=None):
     locations = {key: params.params[key] for key in
                  ('data_root', 'data_root_train', 'data_root_test', 'stat_dir', 'num_data_workers')
                  if key in params.params}
+    # A replay recipe can locate the same reference at a new path or catalog.
+    # Keep the training selection when the replay recipe supplies neither.
+    if getattr(params, 'pretrained_ckpt', None) or getattr(params, 'pretrained_backbone', None):
+        locations.update(pretrained_ckpt=getattr(params, 'pretrained_ckpt', None),
+                         pretrained_backbone=getattr(params, 'pretrained_backbone', None))
+    for key in ('backbone_catalog', 'backbone_root'):
+        if getattr(params, key, None):
+            locations[key] = params[key]
     params.update_params(config)
     params.update_params(locations)
     params['validation_split'] = 'validation'

@@ -52,14 +52,14 @@ python train/downstream/campaign/plot_track_regression_campaign.py \
 Training YAML controls the model/data contract; analysis YAML controls inference
 population limits, assignment/metric choices, units and plot definitions.
 Use the run's saved model profile and normalizer. Both evaluators accept
-`--analysis-config`, `--checkpoint`, `--output-dir` and `--max-samples`.
-The momentum evaluator additionally accepts model/profile/log/backbone overrides;
-finding takes those fields from the analysis YAML.
+`--analysis-config`, `--checkpoint`, `--pretrained-checkpoint`, `--output-dir` and
+`--max-samples`. The momentum evaluator additionally accepts model, profile and
+log overrides.
 
 | Analysis field / CLI control | Effect and user decision |
 | --- | --- |
 | `model_yaml`, `model_config`, `checkpoint` | Model profile and adapter weights. Architecture and target normalization must match training. |
-| `use_pretrained_backbone`, `pretrained_checkpoint` | Enable and locate the matching frozen backbone; false for AdapterOnly. |
+| `use_pretrained_backbone`, `pretrained_checkpoint` | The checkpoint usually selects the frozen or AdapterOnly mode. Set the reference path for checkpoint-backed runs and omit the legacy mode flag when replaying new checkpoints. |
 | `training_log`, `run_name`, `analysis_tag` | Training-history source and result labels. Set explicit log paths for loss plots. |
 | `output_dir` | Evaluation destination; separate distinct cohorts/definitions to keep results identifiable. |
 | `batch_size`, `num_workers` | Inference memory/throughput controls, independent of training batch. |

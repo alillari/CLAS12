@@ -20,7 +20,7 @@ from fm4npp.pretrained import add_backbone_arguments
 from train.downstream.backbone_attachment import configure_attachment_for_evaluation, uses_frozen_backbone
 from train.downstream.noise_checkpoint import restore_evaluation_config, require_single_process
 
-def main():
+def main(argv=None):
     parser = argparse.ArgumentParser(
         description="Evaluation script for point classification downstream task"
     )
@@ -71,7 +71,7 @@ def main():
     parser.add_argument("--pretrained_ckpt", help="Optional backbone checkpoint; omitted for AdapterOnly")
     parser.add_argument("--task", choices=("pid", "nid"))
     parser.add_argument("--validation_events", type=int, help="Override calibration cohort size")
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
 
     params = YParams(os.path.abspath(args.yaml_config), args.config)
     params["task"] = args.task or getattr(params, "task", "pid")
@@ -96,7 +96,6 @@ def main():
     params['drop_last_test'] = False
     params['batch_size'] = args.eval_batch_size
     params['valid_batch_size'] = args.eval_batch_size
-    params['pretrained_ckpt'] = args.pretrained_ckpt
     options = configure_attachment_for_evaluation(
         params, saved, checkpoint=args.pretrained_ckpt, backbone=args.backbone,
         catalog=args.backbone_catalog, root=args.backbone_root,

@@ -169,6 +169,22 @@ class FindingBackboneReadoutTests(unittest.TestCase):
                     with self.assertRaisesRegex(ValueError, "Checkpoint input representation differs"):
                         validate_checkpoint_inputs(saved, {"coord_system": opposite})
 
+    def test_finding_evaluation_infers_historical_mode_without_analysis_flag(self):
+        config = dict(backbone_version="transformer", embed_dim=16, num_layers_backbone=2,
+                      klen=1, embed_method="pos_only", pe_method="nerf")
+        model = build_backbone(config)
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "backbone.pt"
+            torch.save({"model_state": model.state_dict(), "backbone_config": export_backbone_config(config, model)}, path)
+            analysis = {"pretrained_checkpoint": str(path)}
+            for checkpoint in (
+                {"forward_config": {"use_pretrained_backbone": True}},
+                {"params": {"params": {"pretrained_ckpt": None}, "pretrained_ckpt": "/old/backbone.pt"}},
+            ):
+                params = self.params()
+                self.assertTrue(configure_evaluation_backbone(params, analysis, checkpoint))
+                self.assertEqual(params.pretrained_ckpt, str(path))
+
     def test_random_source_requires_seed_and_supported_initialization(self):
         for params, message in (
             (self.params(backbone_source="random"), "unsigned 64-bit"),

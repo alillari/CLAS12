@@ -6,7 +6,7 @@ from pathlib import Path
 import numpy as np
 import torch
 
-from .checkpoints import SELECTION, assemble, restore, selected
+from .checkpoints import FORMAT, SELECTION, assemble, restore, selected
 from .features import atomic_save
 from .model import (PRESETS, TARGETS, HeadSpec, MomentumHead, native, normalize,
                     objective, predict, targets, theta, wrap)
@@ -30,6 +30,8 @@ class Settings:
             raise ValueError("Invalid training schedule")
         if self.validate_every is not None and self.validate_every < 1:
             raise ValueError("Expected a positive validation interval")
+        if not all(map(math.isfinite, (self.lr, self.beta, self.physical_weight))):
+            raise ValueError("Expected finite learning rate and loss parameters")
         if self.target not in TARGETS or self.lr <= 0 or self.beta <= 0 or self.physical_weight < 0:
             raise ValueError("Invalid target, learning rate or loss parameters")
 
@@ -50,14 +52,16 @@ class Settings:
 
 
 def batches(size, cfg, start):
-    """Reconstruct the next epoch permutation from the step, including partial batches."""
-    per_epoch = math.ceil(size / cfg.batch_size)
-    epoch, offset = divmod(start, per_epoch)
+    """Replay the reference PCG64 stream including the partial batch of each epoch."""
+    rng = np.random.default_rng([26120205, cfg.seed])
+    epoch, offset = divmod(start, math.ceil(size / cfg.batch_size))
+    for _ in range(epoch):
+        rng.permutation(size)
     while True:
-        order = np.random.default_rng([cfg.seed, epoch]).permutation(size)
+        order = rng.permutation(size)
         for i in range(offset * cfg.batch_size, size, cfg.batch_size):
             yield order[i:i + cfg.batch_size]
-        epoch, offset = epoch + 1, 0
+        offset = 0
 
 
 def score(head, validation, truth, target, polar):
@@ -81,8 +85,8 @@ def score(head, validation, truth, target, polar):
 
 def fit(spec, cfg, contract, train, validation, gold, truth, roster, directory, polar_path, resume):
     role, device = spec.role, gold.device
-    run = dict(encoder=contract, target=cfg.target, settings=asdict(cfg), roster=roster,
-               polar_sha256=None, spec=asdict(spec))
+    run = dict(format=FORMAT, encoder=contract, target=cfg.target, settings=asdict(cfg),
+               roster=roster, polar_sha256=None, spec=asdict(spec))
     polar = None
     if role == "magnitude" and cfg.target != "logp":
         record = torch.load(polar_path, map_location="cpu", weights_only=True)
@@ -110,6 +114,7 @@ def fit(spec, cfg, contract, train, validation, gold, truth, roster, directory, 
         head.load_state_dict(saved["state"])
         optimizer.load_state_dict(saved["optimizer"])
         start, history, best = saved["step"], saved["history"], saved["best"]
+        restore(best, role, contract, "cpu")
         torch.set_rng_state(saved["rng"])
         if device.type == "cuda":
             torch.cuda.set_rng_state(saved["cuda_rng"], device)
@@ -157,8 +162,8 @@ def train(encoder, train_tracks, validation_tracks, directory, *, settings=Setti
     overrides = overrides or {}
     if (head != "all" and head not in roles) or not set(overrides) <= set(roles):
         raise ValueError("Requested head is incompatible with the recipe")
-    if polar and head != "magnitude":
-        raise ValueError("An external polar head applies only to a separate magnitude fit")
+    if polar and (head != "magnitude" or settings.target == "logp"):
+        raise ValueError("An external polar head applies only to a separate pT-based fit")
     if head == "magnitude" and settings.target != "logp" and not polar:
         raise ValueError("Select a polar head first and pass its path for magnitude selection")
     specs = {}

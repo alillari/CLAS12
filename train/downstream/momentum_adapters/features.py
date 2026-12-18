@@ -14,11 +14,13 @@ from fm4npp.hilbert import assign_clas12_layer, clas12_hilbert_cells, encode
 from fm4npp.models.mamba_config import build_backbone
 from fm4npp.pretrained import load_backbone_checkpoint, resolve_backbone
 from fm4npp.utils import cartesian_to_detector_batched, cartesian_to_polar_batched, cvt_angular_limits
-from train.downstream.backbone_attachment import read_backbone_features
+from train.downstream.regression_features import regression_backbone_features
 
 CATALOG = Path(__file__).resolve().parents[3] / "scripts/configs/momentum_backbones.yaml"
 ANCHOR_LAYERS = (0, 1, 2, 3, 4, 5, 7, 8, 10)
 LAUNCH = 128
+ENCODING = dict(backbone_batch_padding=LAUNCH, backbone_sequence_padding=LAUNCH,
+                backbone_feature_kind="accumulated_states", coord_system="theta")
 
 
 def atomic_save(data, path):
@@ -107,13 +109,15 @@ class Encoder:
         optional = dict(input_layout="xyz", input_representation="center_only", voxelize=False,
                         serialization="clas12_band_hilbert", space_filling_order=True,
                         clas12_band_config="calibrated12")
-        if any({**optional, **cfg}.get(k) != v for k, v in {**required, **optional}.items()):
+        effective = {**optional, **cfg}
+        if any(effective.get(k) != v for k, v in {**required, **optional}.items()):
             raise ValueError("Expected a theta k=1 center-only unit_v2 CLAS12 Hilbert backbone")
         self.device = torch.device(device)
         self.width = cfg["embed_dim"]
         self.depth = 1 if adapter_only else cfg["num_layers_backbone"]
         self.adapter_only = adapter_only
         self.contract = dict(version=1, context="isolated_track", layout="width_depth_fp16",
+                             encoding=dict(ENCODING, matmul_precision="highest"),
                              backbone_sha256=descriptor["sha256"], config=json.loads(json.dumps(cfg)),
                              source="embedding" if adapter_only else "mixed", width=self.width, depth=self.depth)
         checkpoint, _ = load_backbone_checkpoint(descriptor["checkpoint"], expected_sha256=descriptor["sha256"])
@@ -127,10 +131,8 @@ class Encoder:
             tokens = tokens.unsqueeze(2)
         else:
             # Mamba3 must see the same launch shape even for a single short tail track.
-            rows, width, _ = coords.shape
-            packed = F.pad(coords, (0, 0, 0, LAUNCH - width, 0, LAUNCH - rows), value=-100.)
-            states = read_backbone_features(self.model, packed, {"matmul_precision": "highest"})
-            tokens = states[:, :rows, :width].permute(1, 2, 0, 3)
+            states = regression_backbone_features(self.model, coords, ENCODING, {"matmul_precision": "highest"})
+            tokens = states.permute(1, 2, 0, 3)
         return F.rms_norm(tokens.float(), (self.width,), eps=1e-6).transpose(-2, -1)
 
     @torch.no_grad()

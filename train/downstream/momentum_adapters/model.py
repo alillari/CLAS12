@@ -2,6 +2,7 @@
 from dataclasses import dataclass
 import math
 
+import numpy as np
 import torch
 from torch import nn
 from torch.nn import functional as F
@@ -94,14 +95,20 @@ def native(raw, target):
 def targets(truth, anchor, target):
     pt = truth[:, :2].norm(dim=1)
     mag = {"logp": truth.norm(dim=1).log(), "logpt": pt.log(), "invpt": pt.reciprocal()}[target]
-    dphi = wrap(torch.atan2(truth[:, 1], truth[:, 0]) - anchor)
-    eta = torch.asinh(truth[:, 2] / pt.clamp_min(1e-5))
+    # Rotate before taking atan2, including at the local +/-pi boundary.
+    x, y, z = truth.unbind(1)
+    c, s = anchor.cos(), anchor.sin()
+    local = torch.stack((c * x + s * y, c * y - s * x), dim=1)
+    dphi = torch.atan2(local[:, 1], local[:, 0])
+    eta = torch.asinh(z / local.norm(dim=1).clamp_min(1e-5))
     return torch.stack((mag, dphi, eta), dim=1)
 
 
 def normalize(head, values):
     center = values.mean(0)
     scale = values.std(0, unbiased=False).clamp_min(.05)
+    center[0] = values[:, 0].contiguous().mean()
+    scale[0] = values[:, 0].contiguous().std(unbiased=False).clamp_min(.05)
     center[1], scale[1] = 0., .22
     if head.spec.role != "shared":
         index = [COLUMNS[head.spec.role]]
@@ -148,7 +155,7 @@ def predict(heads, bank, target="invpt"):
         head.eval()
     chunks = []
     for start in range(0, len(bank.anchor), 512):
-        batch = bank[torch.arange(start, min(start + 512, len(bank.anchor))).numpy()]
+        batch = bank[np.arange(start, min(start + 512, len(bank.anchor)))]
         with torch.autocast("cuda", dtype=torch.bfloat16, enabled=batch.tokens.is_cuda):
             outputs = {role: head(batch) for role, head in heads.items()}
         order = COLUMNS if len(heads) == 3 else heads

@@ -1,5 +1,4 @@
 """Portable selected heads and checked, self-contained decoder bundles."""
-from dataclasses import asdict
 import hashlib
 import json
 
@@ -23,10 +22,15 @@ def digest(meta, state):
     return h.hexdigest()
 
 
+def columns(role, target):
+    names = [target, "local_dphi", "eta"]
+    return names if role == "shared" else [names[COLUMNS[role]]]
+
+
 def selected(head, run, step, score):
     state = {k: v.detach().cpu().clone() for k, v in head.state_dict().items()}
-    meta = dict(run, format=FORMAT, units=UNITS, spec=asdict(head.spec), step=step,
-                metric=SELECTION[head.spec.role], score=score)
+    meta = dict(run, units=UNITS, columns=columns(head.spec.role, run["target"]),
+                step=step, metric=SELECTION[head.spec.role], score=score)
     return dict(meta=meta, state=state, sha256=digest(meta, state))
 
 
@@ -41,6 +45,8 @@ def restore(record, role, contract, device):
         raise ValueError(f"Expected a selected {role} head")
     if meta["target"] not in TARGETS or not all(torch.isfinite(t).all() for t in state.values()):
         raise ValueError("Invalid target or nonfinite weights")
+    if meta["columns"] != columns(role, meta["target"]):
+        raise ValueError("Incompatible momentum target columns")
     if not (state["scale"] > 0).all():
         raise ValueError("Expected positive target scales")
     head = MomentumHead(spec, contract)

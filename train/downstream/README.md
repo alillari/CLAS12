@@ -6,6 +6,7 @@ Choose the downstream task.
 | --- | --- | --- |
 | Event-level track finding | [Track-finding guide](TRACK_FINDING.md) | `train_track_finding.py` |
 | Track-level regression (momentum and vertex) | [Momentum guide](MOMENTUM.md) | `train_track_regression.py` |
+| Independent and shared momentum heads | [Standalone adapters](momentum_adapters/README.md) | `python -m train.downstream.momentum_adapters` |
 | Point classification (noise tagging and PID) | [Training workflow](../TRAINING_RECIPES.md) | `train_point_classification.py` |
 
 ## Attaching to a backbone
@@ -33,6 +34,7 @@ Its residual-update feature mode uses layer mixing.
 | Task | Evaluation CLI | Reference override |
 | --- | --- | --- |
 | Track finding | `eval/evaluate_track_finding.py` | `--pretrained-checkpoint` or the analysis YAML |
+| Independent and shared momentum heads | `python -m train.downstream.momentum_adapters evaluate` | `--backbone` or `--checkpoint` |
 | Point classification | `eval_point_classification.py` | `--pretrained_ckpt`, `--backbone` or the model YAML |
 | Momentum regression | `eval/evaluate_track_regression.py` | `--pretrained-checkpoint` or the analysis YAML |
 | Vertex regression | `eval_track_regression.py` | `--pretrained_ckpt`, `--backbone` or the model YAML |

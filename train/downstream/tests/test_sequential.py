@@ -26,6 +26,7 @@ from train.downstream.sequential.features import Prefill
 from train.downstream.sequential.heads import (
     Predictions, build_heads, filter_event, finder_outputs, noise_scores, predict,
 )
+from train.downstream.sequential.policy import Policy
 from train.downstream.sequential.workflow import fit, load, read_recipe
 from train.downstream.track_finding_targets import build_track_instance_targets
 from train.pretrain.tests.test_cvt_hdf5 import publish_fixture
@@ -98,7 +99,7 @@ class SequentialTests(unittest.TestCase):
         kept[0] = False
         ids = np.full_like(original.candidate_id, -1)
         ids[[1, 4, 5]] = 2
-        fixture = replace(original, noise_score=(~kept).astype("f4"), keep=kept, candidate_id=ids,
+        fixture = replace(original, noise_score=(~kept).astype("f4"), keep=kept, candidate_id=ids, winner=ids,
                           assignment_score=(ids >= 0).astype("f4"))
         fixture.save(self.root / "known.npz")
         recovered = Candidates.load(self.root / "known.npz")
@@ -143,6 +144,74 @@ class SequentialTests(unittest.TestCase):
             replace(saved, point_ids=np.zeros_like(saved.point_ids)).validate()
         with self.assertRaisesRegex(ValueError, "membership"):
             replace(saved, candidate_id=np.full_like(saved.candidate_id, 42)).validate()
+
+    def test_postfilter_preserves_raw_winners_and_prunes_per_event(self):
+        # A strict score cut drops the tie. Only the first query in event two
+        # still has four members after the noise decision. Query IDs are local.
+        scores = torch.tensor([[.5, .1, .1, .9, .2], [.5, .1, .1, .1, .3]])
+        confidence = torch.tensor([[.7, .7, .7, .8, .3], [.7, .7, .7, .7, .9]])
+        valid = torch.ones_like(scores, dtype=torch.bool)
+        states = torch.zeros(2, 2, 5, 4)
+        winners = torch.tensor([[0, 0, 0, 0, 0], [0, 0, 0, 0, 1]])
+        with patch("train.downstream.sequential.heads.finder_outputs", return_value={}), \
+                patch("train.downstream.sequential.heads.assign_points_to_masks",
+                      return_value=dict(assignments=winners, scores=confidence)):
+            def finder(*args, padding_mask, **kwargs):
+                torch.testing.assert_close(padding_mask, valid)
+            pred = predict(finder, states, valid, scores, .5, placement="after")
+        self.assertTrue(pred.keep[0, 0])
+        self.assertFalse(pred.keep[0, 3])
+        torch.testing.assert_close(pred.winner, winners)
+        torch.testing.assert_close(pred.assignment_score, confidence)
+        self.assertEqual(pred.assignments(.3, 4).tolist(), [[-1] * 5, [0, 0, 0, 0, -1]])
+        self.assertEqual(pred.assignments(.3)[0].tolist(), [0, 0, 0, -1, -1])
+
+    def test_alternate_policy_cli_replay_without_labels(self):
+        args = ["--data-root", str(self.root), "--device", "cpu"]
+        main(["fit-finder", *args, "--config", str(self.config), "--retention", ".999",
+              "--calibrate-retention", ".99", "--calibrate-retention", ".8", "--output", str(self.run)])
+        chain = load(self.run, self.root, device="cpu")
+        self.assertEqual(chain.selection["noise"]["target_signal_retention"], .999)
+        self.assertEqual(len(chain.selection["noise"]["calibrations"]), 2)
+        options = ["--upstream", str(self.run), "--finder", "unfiltered", "--filter", "after",
+                   "--inference-retention", ".99", "--assignment-threshold", ".30", "--min-clusters", "4"]
+        main(["evaluate", *args, *options, "--split", "validation", "--output", str(self.root / "metrics")])
+        report = json.loads((self.root / "metrics/validation.json").read_text())
+        for part in self.root.glob("*/*.h5"):
+            with h5py.File(part, "r+") as file:
+                del file["clusters/primary_segment"]
+        main(["export-candidates", *args, *options, "--output", str(self.root / "out")])
+        decision = report["decisions"]["selected"]
+        saved = Candidates.load(self.root / "out/validation.npz", expected=decision)
+        self.assertEqual(decision["finder_sha256"], chain.record["fingerprints"]["control"])
+        self.assertEqual(decision["retention"], .99)
+        self.assertEqual(decision["min_clusters"], 4)
+        self.assertEqual(report["selected"]["assignment_threshold"], .30)
+        self.assertEqual(report["selected"]["n_pred_tracks"],
+                         sum(len(saved.members(i)) for i in range(len(saved.source_id))))
+        control = chain.candidates("validation", Policy("unfiltered"))
+        self.assertTrue(control.keep.all())
+        self.assertIsNone(control.metadata["noise_threshold"])
+        np.testing.assert_equal(saved.winner, control.winner)
+        np.testing.assert_equal(saved.assignment_score, control.assignment_score)
+        before = chain.candidates("validation", Policy(retention=.99))
+        self.assertEqual(before.metadata["finder_sha256"], chain.record["fingerprints"]["finder"])
+        self.assertEqual(before.metadata["placement"], "before")
+        np.testing.assert_equal(saved.keep, before.keep)
+        self.assertTrue((before.winner[~before.keep] == -1).all())
+        for changes in (dict(finder_sha256="0" * 64), dict(noise_threshold=-1.)):
+            with self.assertRaisesRegex(ValueError, "provenance"):
+                replace(saved, metadata={**saved.metadata, **changes}).validate()
+        with self.assertRaisesRegex(ValueError, "fit sources"):
+            next(chain.predictions("noise"))
+
+    def test_invalid_policies_fail_before_inference(self):
+        selection = dict(finder=dict(assignment_threshold=.1),
+                         noise=dict(target_signal_retention=.99, threshold=.6))
+        for policy in (Policy("unfiltered"), Policy(retention=.999), Policy(placement="off", retention=.99),
+                       Policy(min_clusters=0), Policy(assignment_threshold=1.01), Policy(placement="unknown")):
+            with self.subTest(policy=policy), self.assertRaises(ValueError):
+                policy.resolve(selection)
 
     def test_reuse_noise_and_reject_changed_model(self):
         first = fit(self.config, self.root, self.run, device="cpu")
@@ -258,6 +327,10 @@ class SequentialTests(unittest.TestCase):
         recipe = read_recipe(path)
         theta, = catalog_selections(path.parent / recipe["catalog"], names=[recipe["backbone"]])
         campaign, = catalog_selections(names=["campaign5_m4"])
+        recent = catalog_selections(path.parent / recipe["catalog"],
+                                    names=["theta_k1_m3_20261216", "theta_k1_m4_20261216"])
+        self.assertEqual([entry["config"]["embed_dim"] for entry in recent], [256, 512])
+        self.assertEqual(len({entry["sha256"] for entry in [theta, campaign, *recent]}), 4)
         self.assertNotEqual(theta["sha256"], campaign["sha256"])
         self.assertEqual(theta["config"]["klen"], 1)
         self.assertEqual(theta["config"]["coord_system"], "theta")

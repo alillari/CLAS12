@@ -36,3 +36,22 @@ jobs:
           train.downstream.tests.test_particle_metadata
           train.downstream.tests.test_checkpoint_units
           train.downstream.tests.test_single_head_residual_plots -v
+
+  sequential-tracking:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Install CPU tracking dependencies
+        run: |
+          python -m pip install torch --index-url https://download.pytorch.org/whl/cpu
+          python -m pip install 'numpy>=1.26,<2' scipy scikit-learn h5py ruamel.yaml mmap-ninja einops tqdm psutil
+      - name: Fit, export and replay sequential tracking on synthetic HDF5 events
+        env:
+          OMP_NUM_THREADS: '1'
+          OPENBLAS_NUM_THREADS: '1'
+          MPLBACKEND: Agg
+        run: python -m unittest train.downstream.tests.test_sequential -v

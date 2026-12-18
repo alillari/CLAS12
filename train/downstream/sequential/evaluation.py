@@ -24,7 +24,8 @@ class Calibration:
 
 
 class Evaluation:
-    def __init__(self, thresholds):
+    def __init__(self, thresholds, *, min_clusters=1):
+        self.min_clusters = min_clusters
         self.metrics = {cut: MCReconstructionAccumulator() for cut in thresholds}
         self.four = self.damaged = self.empty_after_cut = 0
 
@@ -32,7 +33,7 @@ class Evaluation:
         ids = events.point_ids.numpy()
         keep = prediction.keep.cpu().numpy()
         labels = truth.numpy()
-        assignments = {t: prediction.assignments(t).cpu().numpy() for t in self.metrics}
+        assignments = {t: prediction.assignments(t, self.min_clusters).cpu().numpy() for t in self.metrics}
         for i, row in enumerate(ids):
             valid = row >= 0
             self.empty_after_cut += int(valid.any() and not keep[i].any())

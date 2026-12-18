@@ -110,20 +110,34 @@ class Predictions:
     winner: torch.Tensor
     assignment_score: torch.Tensor
 
-    def assignments(self, threshold):
-        return self.winner.masked_fill(self.assignment_score <= threshold, -1)
+    def assignments(self, threshold, min_clusters=1):
+        """Apply both cuts, then count surviving members of each event-local query."""
+        active = self.keep & (self.assignment_score > threshold) & (self.winner >= 0)
+        if min_clusters > 1 and self.winner.numel():
+            index = self.winner.clamp_min(0)
+            counts = index.new_zeros((len(index), int(index.max()) + 1))
+            counts.scatter_add_(1, index, active.long())
+            active &= counts.gather(1, index) >= min_clusters
+        return self.winner.masked_fill(~active, -1)
 
 
 @torch.no_grad()
-def predict(finder, states, valid, scores, noise_threshold):
+def predict(finder, states, valid, scores, noise_threshold, *, placement="before"):
     """One finder pass suffices for every nonnegative assignment threshold."""
-    selected = filter_event(states, valid, scores, noise_threshold)
+    if placement == "before":
+        selected = filter_event(states, valid, scores, noise_threshold)
+        keep = selected.keep
+    elif placement in ("after", "off"):
+        selected = Selected.full(states, valid)
+        keep = valid & (scores <= noise_threshold) if placement == "after" else valid
+    else:
+        raise ValueError(f"Unknown filter placement {placement}")
     if not selected.valid.numel():
-        return Predictions(scores, selected.keep, torch.full_like(valid, -1, dtype=torch.long),
+        return Predictions(scores, keep, torch.full_like(valid, -1, dtype=torch.long),
                            torch.zeros_like(scores))
     output = finder_outputs(selected.forward(finder))
     if not all(torch.isfinite(value).all() for value in output.values()):
         raise FloatingPointError("Nonfinite finder predictions")
     result = assign_points_to_masks(output, option=2, threshold=0.)
-    return Predictions(scores, selected.keep, selected.restore(result["assignments"], -1),
+    return Predictions(scores, keep, selected.restore(result["assignments"], -1),
                        selected.restore(result["scores"].clamp_min(0.), 0.))

@@ -19,6 +19,7 @@ from .data import batches, rosters
 from .evaluation import Calibration, Evaluation
 from .features import Prefill
 from .heads import Selected, build_heads, filter_event, noise_scores, predict, training_loss
+from .policy import Policy
 
 
 def read_recipe(path):
@@ -180,49 +181,73 @@ class Chain:
         return history
 
     @torch.no_grad()
-    def evaluate(self, role):
-        threshold = self.selection["noise"]["threshold"]
-        cut = self.selection["finder"]["assignment_threshold"]
+    def calibrate(self, retentions):
+        """Additional operating points use only validation and the selected tagger."""
+        if not retentions:
+            return
         calibration = Calibration()
-        evaluations = {"filtered": Evaluation([cut]), "cut_disabled": Evaluation([cut])}
+        for events, states, valid, truth in self.stream("validation", supervised=True):
+            calibration.add(truth, self.training_scores(events, states, valid))
+        self.selection["noise"]["calibrations"] = [calibration.summary(r) for r in retentions]
+
+    def decision(self, policy):
+        decision = policy.resolve(self.selection)
+        decision["finder_sha256"] = self.record["fingerprints"][policy.stage]
+        return decision
+
+    def _predict(self, states, valid, scores, policy, decision):
+        return predict(self.heads[policy.stage], states, valid, scores, decision["noise_threshold"],
+                       placement=decision["placement"])
+
+    @torch.no_grad()
+    def evaluate(self, role, policy=None):
+        """Default to the original paired comparison. An explicit policy scores just that path."""
+        policies = {"filtered": Policy(), "cut_disabled": Policy(placement="off")}
         if "control" in self.heads:
-            evaluations["control"] = Evaluation([self.selection["control"]["assignment_threshold"]])
+            policies["control"] = Policy("unfiltered")
+        if policy is not None:
+            policies = {"selected": policy}
+        decisions = {k: self.decision(v) for k, v in policies.items()}
+        evaluations = {k: Evaluation([v["assignment_threshold"]], min_clusters=v["min_clusters"])
+                       for k, v in decisions.items()}
+        calibration = Calibration()
         for events, states, valid, truth in self.stream(role, supervised=True):
             scores = noise_scores(self.noise, states, valid)
             calibration.add(truth, scores)
             for name, evaluation in evaluations.items():
-                head = self.heads["control"] if name == "control" else self.finder
-                pred = predict(head, states, valid, scores, threshold if name == "filtered" else 1.)
+                pred = self._predict(states, valid, scores, policies[name], decisions[name])
                 evaluation.add(events, truth, pred)
+        point = next(iter(decisions.values()))
+        # The standalone tagger diagnostic uses the training point when the filter is off.
+        if point["placement"] == "off":
+            point = Policy().resolve(self.selection)
         return dict(split=role, finding_metrics_version=FINDING_METRICS_VERSION,
-                    track_eligibility_contract=primary_track_eligibility_contract(),
-                    noise=calibration.summary(self.selection["noise"]["target_signal_retention"],
-                                              threshold=threshold),
+                    track_eligibility_contract=primary_track_eligibility_contract(), decisions=decisions,
+                    noise=calibration.summary(point["retention"], threshold=point["noise_threshold"]),
                     **{k: next(v.summaries()) for k, v in evaluations.items()})
 
-    @torch.no_grad()
-    def predictions(self, role):
+    def predictions(self, role, policy=Policy()):
+        if role not in ("train", "validation", "test"):
+            raise ValueError("Upstream fit sources cannot be exported")
+        decision = self.decision(policy)
         for events, states, valid, _ in self.stream(role, supervised=False):
             scores = noise_scores(self.noise, states, valid)
-            yield events, predict(self.finder, states, valid, scores, self.selection["noise"]["threshold"])
+            yield events, self._predict(states, valid, scores, policy, decision)
 
-    def candidates(self, role):
+    def candidates(self, role, policy=Policy()):
         if role not in ("train", "validation", "test"):
             raise ValueError("Upstream fit sources cannot be exported")
         record = self.record
         metadata = dict(schema=SCHEMA, split=role, **record["dataset"],
                         backbone_sha256=record["backbone"]["sha256"],
                         noise_sha256=record["fingerprints"]["noise"],
-                        finder_sha256=record["fingerprints"]["finder"],
-                        retention=self.selection["noise"]["target_signal_retention"],
-                        noise_threshold=self.selection["noise"]["threshold"],
-                        assignment_threshold=self.selection["finder"]["assignment_threshold"],
+                        fingerprints=record["fingerprints"], **self.decision(policy),
                         assignment_option=2, layers=self.recipe["layers"],
                         prototypes=self.recipe["heads"]["prototypes"],
                         selection=self.selection, track_eligibility_contract=primary_track_eligibility_contract(),
                         feature_policy=self.prefill.policy, batch_size=self.recipe["batch_size"],
                         seed=self.recipe["seed"])
-        return collect(metadata, self.groups[role], self.predictions(role))
+        return collect(metadata, self.groups[role], self.predictions(role, policy))
 
     def restore(self, stage, record, states):
         head = self.heads[stage]
@@ -234,10 +259,12 @@ class Chain:
 
 
 def fit(config, data_root, output, *, device, retention=.99, cache=None, noise_run=None,
-        catalog=None, backbone_root=None):
-    if not 0 < retention <= 1:
+        catalog=None, backbone_root=None, backbone=None, calibrate_retention=()):
+    if not 0 < retention <= 1 or any(not 0 < r <= 1 for r in calibrate_retention):
         raise ValueError("Signal retention must lie in (0, 1]")
     recipe = read_recipe(config)
+    if backbone is not None:
+        recipe["backbone"] = backbone
     torch.manual_seed(recipe["seed"])
     if catalog is None and "catalog" in recipe:
         catalog = Path(config).parent / recipe["catalog"]
@@ -264,13 +291,14 @@ def fit(config, data_root, output, *, device, retention=.99, cache=None, noise_r
     for stage in chain.heads:
         if stage not in chain.selection:
             history[stage] = chain.fit_stage(stage, retention)
+    chain.calibrate(sorted(set(calibrate_retention) - {retention}))
     chain._frozen_scores.clear()
     chain.record = dict(schema="cvt-sequential-v1", dataset=identity, recipe=recipe, noise_origin=noise_origin,
                         backbone=descriptor, feature_policy=chain.prefill.policy,
                         track_eligibility_contract=primary_track_eligibility_contract(),
                         selection=chain.selection, history=history,
-                        fingerprints={k: backbone_fingerprint(h) for k, h in chain.heads.items()},
-                        validation=chain.evaluate("validation"))
+                        fingerprints={k: backbone_fingerprint(h) for k, h in chain.heads.items()})
+    chain.record["validation"] = chain.evaluate("validation")
     raw = json.dumps(chain.record, indent=2, allow_nan=False).encode()
     torch.save(dict(manifest_sha256=hashlib.sha256(raw).hexdigest(),
                     heads={k: h.state_dict() for k, h in chain.heads.items()}), output / "heads.pt")

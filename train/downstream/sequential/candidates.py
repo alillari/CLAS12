@@ -7,8 +7,10 @@ from pathlib import Path
 
 import numpy as np
 
+from .policy import Policy
 
-SCHEMA = "cvt-sequential-candidates-v1"
+
+SCHEMA = "cvt-sequential-candidates-v2"
 
 
 @dataclass(frozen=True)
@@ -23,6 +25,7 @@ class Candidates:
     keep: np.ndarray
     candidate_id: np.ndarray
     assignment_score: np.ndarray
+    winner: np.ndarray
 
     def members(self, event):
         """Map event-local query ID to original event-local cluster indices."""
@@ -40,10 +43,14 @@ class Candidates:
         for name in ("backbone_sha256", "noise_sha256", "finder_sha256"):
             if len(meta[name]) != 64 or len(bytes.fromhex(meta[name])) != 32:
                 raise ValueError(f"Invalid {name}")
+        policy = Policy(meta["finder"], meta["placement"], meta["retention"],
+                        meta["assignment_threshold"], meta["min_clusters"])
+        decision = policy.resolve(meta["selection"])
         roster = meta["rosters"][meta["split"]]
         if (meta["feature_policy"]["backbone"] != meta["backbone_sha256"]
-                or meta["noise_threshold"] != meta["selection"]["noise"]["threshold"]
-                or meta["assignment_threshold"] != meta["selection"]["finder"]["assignment_threshold"]
+                or any(meta[k] != v for k, v in decision.items())
+                or meta["finder_sha256"] != meta["fingerprints"][policy.stage]
+                or meta["noise_sha256"] != meta["fingerprints"]["noise"]
                 or meta["assignment_option"] != 2 or roster["split"] != meta["split"]):
             raise ValueError("Inconsistent candidate provenance")
         n = roster["events"]
@@ -62,9 +69,10 @@ class Candidates:
         if (self.offsets.dtype.kind != "i" or self.offsets.shape != (n + 1,) or self.offsets[0] != 0
                 or (np.diff(self.offsets) < 0).any() or self.offsets[-1] != len(self.point_ids)):
             raise ValueError("Invalid candidate offsets")
-        if self.point_ids.dtype.kind != "i" or self.candidate_id.dtype.kind != "i" or self.keep.dtype != bool:
+        if (any(x.dtype.kind != "i" for x in (self.point_ids, self.candidate_id, self.winner))
+                or self.keep.dtype != bool):
             raise ValueError("Invalid ID or mask dtype")
-        for col in (self.point_ids, self.noise_score, self.keep, self.candidate_id, self.assignment_score):
+        for col in (self.point_ids, self.noise_score, self.keep, self.candidate_id, self.assignment_score, self.winner):
             if col.shape != (len(self.point_ids),):
                 raise ValueError("Misaligned candidate columns")
         for start, stop in zip(self.offsets[:-1], self.offsets[1:]):
@@ -73,13 +81,25 @@ class Candidates:
         for score in (self.noise_score, self.assignment_score):
             if score.dtype.kind != "f" or not np.all((0 <= score) & (score <= 1)):
                 raise ValueError("Invalid prediction score")
-        if (not 0 <= meta["noise_threshold"] <= 1 or not 0 <= meta["assignment_threshold"] <= 1
-                or not np.array_equal(self.keep, self.noise_score <= meta["noise_threshold"])):
+        cut = meta["noise_threshold"]
+        if cut is None:
+            if not self.keep.all():
+                raise ValueError("Filter off must keep every row")
+        elif not 0 <= cut <= 1 or not np.array_equal(self.keep, self.noise_score <= cut):
             raise ValueError("Invalid noise decision or threshold")
-        assigned = self.assignment_score > meta["assignment_threshold"]
-        if ((self.assignment_score[~self.keep] != 0).any() or (self.candidate_id < -1).any()
-                or (self.candidate_id >= meta["prototypes"]).any()
-                or not np.array_equal(self.candidate_id >= 0, assigned)):
+        if ((self.winner < -1).any() or (self.winner >= meta["prototypes"]).any()
+                or not np.array_equal(self.winner >= 0, self.assignment_score > 0)
+                or (meta["placement"] == "before" and (self.winner[~self.keep] != -1).any())):
+            raise ValueError("Invalid raw finder membership")
+        # Rebuild membership from pre-cut scores and query IDs, independently of PyTorch.
+        assigned = self.keep & (self.assignment_score > meta["assignment_threshold"])
+        expected_ids = np.where(assigned, self.winner, -1)
+        if meta["min_clusters"] > 1:
+            for start, stop in zip(self.offsets[:-1], self.offsets[1:]):
+                ids = expected_ids[start:stop]
+                counts = np.bincount(ids + 1)
+                ids[counts[ids + 1] < meta["min_clusters"]] = -1
+        if not np.array_equal(self.candidate_id, expected_ids):
             raise ValueError("Invalid candidate membership")
         return self
 
@@ -92,8 +112,11 @@ class Candidates:
     @classmethod
     def load(cls, path, *, expected=None):
         with np.load(path, allow_pickle=False) as data:
+            metadata = json.loads(data["metadata"].item())
+            if metadata.get("schema") != SCHEMA:
+                raise ValueError(f"Expected {SCHEMA}. Re-export candidates from the upstream run.")
             columns = {k: data[k] for k in data.files if k != "metadata"}
-            result = cls(json.loads(data["metadata"].item()), **columns)
+            result = cls(metadata, **columns)
         return result.validate(expected=expected)
 
 
@@ -109,9 +132,9 @@ def collect(metadata, roster, predictions):
         cursor = stop
         valid = events.point_ids >= 0
         lengths.append(valid.sum(1).numpy())
-        assigned = pred.assignments(metadata["assignment_threshold"])
+        assigned = pred.assignments(metadata["assignment_threshold"], metadata["min_clusters"])
         rows.append([array.cpu()[valid].numpy() for array in
-                     (events.point_ids, pred.noise_score, pred.keep, assigned, pred.assignment_score)])
+                     (events.point_ids, pred.noise_score, pred.keep, assigned, pred.assignment_score, pred.winner)])
     if cursor != len(roster.keys):
         raise ValueError("Incomplete candidate stream")
     offsets = np.cumsum(np.r_[0, np.concatenate(lengths)])

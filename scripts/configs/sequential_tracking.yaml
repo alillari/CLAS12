@@ -1,0 +1,29 @@
+# Starting recipe for full CVT cluster events. Use --backbone-root for the catalog.
+catalog: sequential_backbones.yaml
+backbone: theta_k1_m4
+# Zero-based accumulated residuals. Each head learns its own weights.
+layers: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]
+seed: 42
+batch_size: 32
+# Uniform event samples within disjoint source groups. Omit a limit for all events.
+limits:
+  noise: 5000
+  finder: 5000
+  train: 5000
+  validation: 1000
+  test: 1000
+heads:
+  width: 256
+  ffn_dim: 512
+  dropout: 0.1
+  prototypes: 16
+noise:
+  epochs: 10
+  lr: 0.0003
+  weight_decay: 0.01
+finder:
+  epochs: 10
+  lr: 0.0003
+  weight_decay: 0.01
+assignment_thresholds: [0.0, 0.1, 0.2, 0.3, 0.4, 0.5]
+fit_control: true

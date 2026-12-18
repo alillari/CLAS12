@@ -114,6 +114,18 @@ class CVTClusterEvents:
             result[field] = column[selection]
         return result
 
+    def event_column(self, name):
+        """Read a scalar event column in split order without opening cluster data."""
+        if not name.isidentifier():
+            raise ValueError("Expected one event column name")
+        parts = []
+        for part, (_, count) in enumerate(self.parts):
+            column = self._file(part)["events/" + name]
+            if column.shape != (count,):
+                raise ValueError(f"Invalid event column {name} in part {part}")
+            parts.append(column[:])
+        return np.concatenate(parts) if parts else np.empty(0, dtype=np.int64)
+
     def event_lengths(self, domain):
         """Read only offsets, e.g. when constructing validation chunk indices."""
         lengths = np.empty(len(self), dtype=np.int64)

@@ -19,8 +19,9 @@ settings may still need to be updated for CLAS12-specific workflows.
 
 ## Start here
 
-Task entry points: [track finding](train/downstream/TRACK_FINDING.md) and
-[momentum regression](train/downstream/MOMENTUM.md). The
+Start with [track finding](train/downstream/TRACK_FINDING.md),
+[Cartesian momentum regression](train/downstream/MOMENTUM.md) or
+[standalone momentum adapters](train/downstream/momentum_adapters/README.md). The
 [downstream README](train/downstream/README.md) maps the shared tools.
 
 1. [Environment and data setup](SETUP.md).

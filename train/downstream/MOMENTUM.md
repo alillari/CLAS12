@@ -1,6 +1,9 @@
 # CLAS12 momentum regression
 
-The momentum adapter predicts a track's Cartesian entrance momentum
+For independent magnitude, polar and azimuth heads or a shared angular decoder,
+see [standalone momentum adapters](momentum_adapters/README.md).
+
+The Cartesian momentum adapter predicts a track's Cartesian entrance momentum
 `(px,py,pz)` from its cluster sequence. The standard recipe uses supplied
 MC-truth track membership; it does not automatically consume predictions from
 the track-finding adapter. Begin with [environment/data setup](../../SETUP.md).

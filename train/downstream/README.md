@@ -4,6 +4,7 @@ Choose the downstream task.
 
 | Task | Start here | Public training CLI |
 | --- | --- | --- |
+| Sequential noise tagging and track finding | [Sequential workflow](SEQUENTIAL.md) | `python -m train.downstream.sequential` |
 | Event-level track finding | [Track-finding guide](TRACK_FINDING.md) | `train_track_finding.py` |
 | Track-level regression (momentum and vertex) | [Momentum guide](MOMENTUM.md) | `train_track_regression.py` |
 | Point classification (noise tagging and PID) | [Training workflow](../TRAINING_RECIPES.md) | `train_point_classification.py` |

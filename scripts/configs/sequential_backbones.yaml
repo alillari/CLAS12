@@ -1,0 +1,21 @@
+# Resolve relative to --backbone-root or CLAS12_PRETRAINED_ROOT.
+version: 1
+defaults:
+  input_layout: xyz
+  input_representation: center_only
+  serialization: clas12_band_hilbert
+  embed_method: pos_only
+  pe_method: nerf
+  use_sincos_target: true
+  voxelize: false
+backbones:
+  theta_k1_m4:
+    checkpoint: m4_best.tar
+    sha256: dd6df76f7055b82fd47b92c587aee08bb5917594cd13ced0cd58a761d21f614f
+    config:
+      backbone_version: mamba3
+      embed_dim: 512
+      num_layers_backbone: 12
+      coord_system: theta
+      hilbert_angular_grid: unit_v2
+      klen: 1
